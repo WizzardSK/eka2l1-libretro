@@ -345,7 +345,7 @@ RETRO_API void retro_get_system_info(struct retro_system_info *info) {
     info->library_version = CURRENT_EKA2L1_VERSION_STRING " " EKA2L1_UPSTREAM_COMMIT;
     // A package to install and launch, or a shortcut naming what is already
     // installed - see CONTENT_MODEL.md.
-    info->valid_extensions = "sis|sisx|n-gage|eka2l1|zip|7z";
+    info->valid_extensions = "sis|sisx|n-gage|eka2l1|zip|7z|rar";
     info->need_fullpath = true;
     info->block_extract = true;
 }

@@ -58,7 +58,7 @@ namespace eka2l1::libretro {
         bool is_game_card(const std::string &path) {
             const std::string ext = lowercase_extension(path);
             std::error_code ec;
-            return (ext == ".zip") || (ext == ".7z") || fs::is_directory(path, ec);
+            return (ext == ".zip") || (ext == ".7z") || (ext == ".rar") || fs::is_directory(path, ec);
         }
 
         // The game's folders on the card: system/apps/<name>/<name>.app. A

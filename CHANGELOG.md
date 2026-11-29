@@ -4,7 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## November 2026
 
-- Content: a classic N-Gage game card - the contents of its MMC as a `.zip`, a `.7z` or a folder - is copied onto drive E before the phone boots and its game launched; the next load of the same file launches it straight away. Until now only installable packages (`.sis`, `.sisx`, `.n-gage`) could be loaded, and the N-Gage's own games are not packages.
+- Content: a classic N-Gage game card - the contents of its MMC as a `.zip`, a `.7z`, a `.rar` or a folder - is copied onto drive E before the phone boots and its game launched; the next load of the same file launches it straight away. Until now only installable packages (`.sis`, `.sisx`, `.n-gage`) could be loaded, and the N-Gage's own games are not packages.
 - Merged from the bring-up branch: the screen, controls, the Device option, sound and the system brought up as standalone does (below, under October); gouchi ran an S60v3 game with it.
 
 ## October 2026
