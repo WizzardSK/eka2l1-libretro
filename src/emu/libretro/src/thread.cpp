@@ -92,7 +92,11 @@ namespace eka2l1::libretro {
 
         // On this thread, as in standalone: the services started here talk to
         // the graphics driver, which the frontend's thread runs meanwhile.
-        // The content after it, into a system that has booted.
+        // A game card goes onto drive E before the boot, as on a phone with
+        // the card in; the content after it, into a system that has booted.
+        if (!pending_content_.empty()) {
+            prepare_game_card(pending_content_);
+        }
         finish_bring_up();
 
         if (!pending_content_.empty()) {

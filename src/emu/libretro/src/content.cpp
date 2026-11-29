@@ -19,8 +19,12 @@
 #include <system/installation/rpkg.h>
 #include <utils/apacmd.h>
 
+#include <common/archive.h>
+#include <common/fileutils.h>
+
 #include <algorithm>
 #include <cctype>
+#include <regex>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -46,6 +50,45 @@ namespace eka2l1::libretro {
         bool is_package(const std::string &path) {
             const std::string ext = lowercase_extension(path);
             return (ext == ".sis") || (ext == ".sisx") || (ext == ".n-gage");
+        }
+
+        // A classic N-Gage game card: the contents of its MMC - system\apps\<game>\
+        // and whatever else it carries - as a folder or an archive of one
+        // (the No-Intro sets are zips of exactly that).
+        bool is_game_card(const std::string &path) {
+            const std::string ext = lowercase_extension(path);
+            std::error_code ec;
+            return (ext == ".zip") || (ext == ".7z") || fs::is_directory(path, ec);
+        }
+
+        // The game's folder on the card: system/apps/<name>/<name>.app, the
+        // application the card starts. Other folders there are libraries or
+        // helpers without an .app of their own name.
+        std::string game_card_app_folder(const std::string &path) {
+            static const std::regex app_entry(R"((^|/)system/apps/([^/]+)/([^/]+)\.app$)", std::regex::icase);
+            std::vector<std::string> paths;
+            std::error_code ec;
+            if (fs::is_directory(path, ec)) {
+                for (auto it = fs::recursive_directory_iterator(path, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                    std::string rel = fs::relative(it->path(), path, ec).generic_string();
+                    paths.push_back(rel);
+                }
+            } else {
+                std::vector<common::archive_entry_info> entries;
+                if (!common::list_archive(path, entries)) {
+                    return {};
+                }
+                for (const auto &entry : entries) {
+                    paths.push_back(entry.path);
+                }
+            }
+            for (const std::string &p : paths) {
+                std::smatch m;
+                if (std::regex_search(p, m, app_entry) && common::compare_ignore_case(m[2].str().c_str(), m[3].str().c_str()) == 0) {
+                    return m[2].str();
+                }
+            }
+            return {};
         }
 
         // Content the frontend hands over as a URI (saf://..., Android's Play
@@ -347,9 +390,56 @@ namespace eka2l1::libretro {
         return launch_uid(installed_uid);
     }
 
+    bool emulator::prepare_game_card(const std::string &path) {
+        if (!symsys || is_uri(path) || !is_game_card(path)) {
+            return false;
+        }
+        if (remembered_uid(path) != 0) {
+            return true;
+        }
+
+        const std::string folder = game_card_app_folder(path);
+        if (folder.empty()) {
+            LOG_ERROR(FRONTEND_CMDLINE, "{} holds no system\\apps\\<game>\\<game>.app: not an N-Gage game card", path);
+            return false;
+        }
+
+        LOG_INFO(FRONTEND_CMDLINE, "Copying the game card {} onto drive E", path);
+        const ngage_game_card_install_error err = symsys->install_ngage_game_card(path, [](std::string name) {
+            LOG_INFO(FRONTEND_CMDLINE, "Game card: {}", name);
+        });
+        if (err != ngage_game_card_install_success) {
+            LOG_ERROR(FRONTEND_CMDLINE, "The game card could not be installed (error {})", static_cast<int>(err));
+            return false;
+        }
+
+        // The application's UID is the third UID of its image's header
+        const std::string drive_e = eka2l1::add_path(conf.storage, "/drives/e/");
+        const std::string app = common::resolve_case_insensitive_path(drive_e, "system/apps/" + folder + "/" + folder + ".app");
+        std::ifstream image(app, std::ios::binary);
+        std::uint32_t uids[3] = {};
+        if (!image.read(reinterpret_cast<char *>(uids), sizeof(uids)) || uids[2] == 0) {
+            LOG_ERROR(FRONTEND_CMDLINE, "Cannot read the UID of {}", app);
+            return false;
+        }
+
+        LOG_INFO(FRONTEND_CMDLINE, "Game card installed: {} ({:08x})", folder, uids[2]);
+        remember_uid(path, uids[2]);
+        return true;
+    }
+
     bool emulator::load_content(const std::string &path) {
         if (!symsys) {
             return false;
+        }
+
+        if (is_game_card(path) && !is_uri(path)) {
+            const std::uint32_t uid = remembered_uid(path);
+            if (uid == 0) {
+                LOG_ERROR(FRONTEND_CMDLINE, "{} is not an installed game card", path);
+                return false;
+            }
+            return launch_uid(uid);
         }
 
         if (is_package(path)) {

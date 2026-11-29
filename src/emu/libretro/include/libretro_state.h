@@ -111,6 +111,12 @@ namespace eka2l1::libretro {
         // audio driver is there.
         void mix_audio(std::int16_t *out, const std::size_t frames);
 
+        // A classic N-Gage game card (its folder, or a .zip/.7z of it): copied
+        // onto drive E before the system boots, so the application list sees
+        // it, and remembered by the UID of its .app. Called on the OS thread
+        // ahead of the bring-up; load_content then launches it.
+        bool prepare_game_card(const std::string &path);
+
     private:
         bool install_package_and_launch(const std::string &path);
         bool launch_uid(std::uint32_t uid);
