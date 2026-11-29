@@ -61,10 +61,11 @@ namespace eka2l1::libretro {
             return (ext == ".zip") || (ext == ".7z") || fs::is_directory(path, ec);
         }
 
-        // The game's folder on the card: system/apps/<name>/<name>.app, the
-        // application the card starts. Other folders there are libraries or
-        // helpers without an .app of their own name.
-        std::string game_card_app_folder(const std::string &path) {
+        // The game's folders on the card: system/apps/<name>/<name>.app. A
+        // card can carry two builds of one title, <code> and <code>_1; the
+        // installer registers the one it will run and takes the other's .aif
+        // away, so which one runs is known only once it is installed.
+        std::vector<std::string> game_card_app_folders(const std::string &path) {
             static const std::regex app_entry(R"((^|/)system/apps/([^/]+)/([^/]+)\.app$)", std::regex::icase);
             std::vector<std::string> paths;
             std::error_code ec;
@@ -82,13 +83,14 @@ namespace eka2l1::libretro {
                     paths.push_back(entry.path);
                 }
             }
+            std::vector<std::string> folders;
             for (const std::string &p : paths) {
                 std::smatch m;
                 if (std::regex_search(p, m, app_entry) && common::compare_ignore_case(m[2].str().c_str(), m[3].str().c_str()) == 0) {
-                    return m[2].str();
+                    folders.push_back(m[2].str());
                 }
             }
-            return {};
+            return folders;
         }
 
         // Content the frontend hands over as a URI (saf://..., Android's Play
@@ -406,8 +408,8 @@ namespace eka2l1::libretro {
             return true;
         }
 
-        const std::string folder = game_card_app_folder(path);
-        if (folder.empty()) {
+        const std::vector<std::string> folders = game_card_app_folders(path);
+        if (folders.empty()) {
             LOG_ERROR(FRONTEND_CMDLINE, "{} holds no system\\apps\\<game>\\<game>.app: not an N-Gage game card", path);
             return false;
         }
@@ -421,8 +423,21 @@ namespace eka2l1::libretro {
             return false;
         }
 
-        // The application's UID is the third UID of its image's header
+        // The folder that runs is the one left with its registration (.aif);
+        // the application's UID is the third UID of its image's header
         const std::string drive_e = eka2l1::add_path(conf.storage, "/drives/e/");
+        std::string folder;
+        for (const std::string &candidate : folders) {
+            const std::string aif = common::resolve_case_insensitive_path(drive_e, "system/apps/" + candidate + "/" + candidate + ".aif");
+            if (common::exists(aif)) {
+                folder = candidate;
+                break;
+            }
+        }
+        if (folder.empty()) {
+            LOG_ERROR(FRONTEND_CMDLINE, "The game card was copied, but none of its applications is registered");
+            return false;
+        }
         const std::string app = common::resolve_case_insensitive_path(drive_e, "system/apps/" + folder + "/" + folder + ".app");
         std::ifstream image(app, std::ios::binary);
         std::uint32_t uids[3] = {};
