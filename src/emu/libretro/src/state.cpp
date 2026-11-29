@@ -159,6 +159,10 @@ namespace eka2l1::libretro {
         comp.graphics_ = nullptr; // installed with the graphics driver, later
         comp.conf_ = &conf;
         comp.settings_ = app_settings.get();
+        // Where game card archives are unpacked before being copied onto
+        // drive E (and other scratch files); empty, it is "cache/" in the
+        // frontend's working directory
+        comp.cache_root_ = eka2l1::add_path(data_root, "cache/");
 
         symsys = std::make_unique<eka2l1::system>(comp);
 
