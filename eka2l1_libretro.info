@@ -1,0 +1,36 @@
+# Software Information
+display_name = "Nokia - N-Gage / Symbian (EKA2L1)"
+authors = "EKA2L1 Team"
+supported_extensions = "sis|sisx|n-gage|eka2l1|zip|7z|rar"
+corename = "EKA2L1"
+categories = "Emulator"
+license = "GPLv3"
+permissions = ""
+display_version = "0.0.9"
+
+# Hardware Information
+manufacturer = "Nokia"
+systemname = "Symbian"
+systemid = "symbian"
+
+# Libretro Features
+database = "Nokia - N-Gage"
+supports_no_game = "false"
+savestate = "false"
+cheats = "false"
+input_descriptors = "true"
+memory_descriptors = "false"
+libretro_saves = "false"
+core_options = "true"
+core_options_version = "2.0"
+load_subsystem = "false"
+hw_render = "true"
+required_hw_api = "OpenGL Core >= 3.3 | OpenGL ES >= 3.0"
+needs_fullpath = "true"
+disk_control = "false"
+is_experimental = "true"
+
+firmware_count = 0
+notes = "(!) A device is installed from a firmware dump in system/eka2l1/firmware (a .vpl, or a .rom with its .rpkg), or put in place as system/eka2l1/{devices.yml,drives,roms}.|Content: .sis/.sisx/.n-gage packages, N-Gage game cards (.zip/.7z/.rar or folder of the MMC), or an .eka2l1 shortcut (uid: 0x...)."
+
+description = "A port of EKA2L1, an emulator of Symbian OS phones and the Nokia N-Gage, to libretro. It installs a device from a firmware dump, installs packages and N-Gage game cards onto it and launches them, with the phone's screen, keys and touch screen mapped to the frontend."
