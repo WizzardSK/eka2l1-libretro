@@ -303,6 +303,14 @@ namespace eka2l1::libretro {
 
         apa_app_registry *reg = alserv->get_registration(uid);
         if (!reg) {
+            // Not there when the list was read: a game card copied onto
+            // drive E, for one, which the list read at boot may predate
+            kern->lock();
+            alserv->rescan_registries(symsys->get_io_system());
+            kern->unlock();
+            reg = alserv->get_registration(uid);
+        }
+        if (!reg) {
             LOG_ERROR(FRONTEND_CMDLINE, "No application registered with UID {:08x}", uid);
             return false;
         }
