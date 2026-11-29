@@ -28,6 +28,9 @@ namespace eka2l1::libretro {
 
         should_quit_.store(false);
         frame_ready_ = false;
+        present_status_ = 0;
+        frame_width_.store(0);
+        frame_height_.store(0);
 
         // Where "the screen" is. The context does not create anything - the
         // frontend's is current on this thread - it only answers with the
@@ -87,6 +90,18 @@ namespace eka2l1::libretro {
     void emulator::os_thread_main() {
         common::set_thread_name("EKA2L1 Symbian OS");
 
+        // On this thread, as in standalone: the services started here talk to
+        // the graphics driver, which the frontend's thread runs meanwhile.
+        // The content after it, into a system that has booted.
+        finish_bring_up();
+
+        if (!pending_content_.empty()) {
+            if (!load_content(pending_content_)) {
+                LOG_ERROR(FRONTEND_CMDLINE, "Could not start {}", pending_content_);
+            }
+            pending_content_.clear();
+        }
+
         while (!should_quit_.load()) {
             symsys->loop();
         }
@@ -108,6 +123,9 @@ namespace eka2l1::libretro {
 
         os_thread_.reset();
 
+        // The window server goes with the system
+        winserv_.store(nullptr);
+
         if (symsys) {
             symsys->set_graphics_driver(nullptr);
         }
@@ -118,5 +136,12 @@ namespace eka2l1::libretro {
 
         symsys.reset();
         app_settings.reset();
+
+        // After the system, whose streams are the driver's
+        {
+            const std::lock_guard<std::mutex> guard(audio_driver_lock_);
+            audio_driver_.reset();
+        }
+        brought_up_ = false;
     }
 }
