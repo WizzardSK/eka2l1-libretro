@@ -2,6 +2,11 @@
 
 What changed in the libretro core of this fork, newest first. Changes that come with a merge of upstream EKA2L1 are in upstream's own history; a merge is noted here with the upstream version it brought in.
 
+## November 2026
+
+- Content: a classic N-Gage game card - the contents of its MMC as a `.zip`, a `.7z` or a folder - is copied onto drive E before the phone boots and its game launched; the next load of the same file launches it straight away. Until now only installable packages (`.sis`, `.sisx`, `.n-gage`) could be loaded, and the N-Gage's own games are not packages.
+- Merged from the bring-up branch: the screen, controls, the Device option, sound and the system brought up as standalone does (below, under October); gouchi ran an S60v3 game with it.
+
 ## October 2026
 
 - The phone's screen is shown: the core draws it into the frontend's framebuffer whenever the emulator has redrawn it, at the screen's own size, and tells the frontend that size when it changes (another device, or a title that turns the screen round). Until now nothing was drawn at all, so every title was a black screen.
