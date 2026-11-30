@@ -42,14 +42,18 @@ namespace eka2l1::drivers::ui {
         // Nothing was opened.
     }
 
-    void show_yes_no_dialog(const std::u16string &text, const std::u16string &button1_text, const std::u16string &button2_text,
+    dialog_cancel_callback show_yes_no_dialog(const std::u16string &text, const std::u16string &button1_text, const std::u16string &button2_text,
         yes_no_dialog_complete_callback complete_callback) {
         // A question nobody can see must not be answered "yes": the title may
-        // be asking whether to overwrite something.
-        LOG_INFO(FRONTEND_CMDLINE, "A title asked a yes/no question; answering no");
+        // be asking whether to overwrite something. Completions are button
+        // indices; -1 is the dialog dismissed, neither button pressed.
+        LOG_INFO(FRONTEND_CMDLINE, "A title asked a yes/no question; dismissing it");
 
         if (complete_callback) {
-            complete_callback(0);
+            complete_callback(-1);
         }
+
+        // Nothing stays open to cancel
+        return [] {};
     }
 }
