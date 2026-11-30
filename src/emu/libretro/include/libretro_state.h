@@ -171,6 +171,9 @@ namespace eka2l1::libretro {
         std::unique_ptr<std::thread> os_thread_;
 
         std::atomic<bool> should_quit_{false};
+        // Set by the OS thread as it returns: shut_down wakes an idle kernel
+        // until then (an idle scheduler waits on an event nothing else sets)
+        std::atomic<bool> os_thread_done_{false};
 
         // Set by the display hook, which runs inside run_frame
         bool frame_ready_ = false;

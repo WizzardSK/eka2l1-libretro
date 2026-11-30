@@ -1040,12 +1040,34 @@ namespace eka2l1 {
         return loader::parse_e32img(reinterpret_cast<common::ro_stream *>(&app_stream)).has_value();
     }
 
+    // The third UID of <folder>\<folder>.app's header, 0 if there is no such
+    // image or it names no application
+    static std::uint32_t ngage_app_uid3(const std::string &system_apps_folder_path,
+        const std::string &app_folder_name) {
+        const std::string app_folder = eka2l1::add_path(system_apps_folder_path,
+            app_folder_name + eka2l1::get_separator());
+        std::string app_file = eka2l1::add_path(app_folder, app_folder_name + ".app");
+        if (!common::exists(app_file)) {
+            const std::string real_name = common::find_case_sensitive_file_name(app_folder,
+                app_folder_name + ".app", common::FILE_REGULAR);
+            if (real_name.empty()) {
+                return 0;
+            }
+            app_file = eka2l1::add_path(app_folder, real_name);
+        }
+        common::ro_std_file_stream app_stream(app_file, true);
+        std::uint32_t uids[3] = {};
+        if (!app_stream.valid() || (app_stream.read(uids, sizeof(uids)) != sizeof(uids))) {
+            return 0;
+        }
+        return uids[2];
+    }
+
     ngage_game_card_install_error system_impl::find_singular_ngage_game(const std::string &system_apps_folder_path, apa_app_registry &result, ngage_game_card_layout *layout_out) {
         std::unique_ptr<common::dir_iterator> apps_folder_ite = common::make_directory_iterator(system_apps_folder_path, "");
         apps_folder_ite->detail = true;
 
-        std::string specific_app;
-        std::string specific_app_2;
+        std::vector<std::string> folders;
 
         if (apps_folder_ite->is_valid()) {
             common::dir_entry app_folder_entry;
@@ -1056,24 +1078,39 @@ namespace eka2l1 {
                         (common::compare_ignore_case(app_folder_entry.name.c_str(), "Browser") == 0)) {
                         continue;
                     }
-                    if (!specific_app.empty()) {
-                        if (specific_app_2.empty()) {
-                            specific_app_2 = app_folder_entry.name;
-                        } else {
-                            return ngage_game_card_more_than_one_data_folder;
-                        }
-                    } else {
-                        specific_app = app_folder_entry.name;
-                    }
+                    folders.push_back(app_folder_entry.name);
                 }
             }
+        }
 
-            if (specific_app.empty()) {
-                return ngage_game_card_no_game_data_folder;
+        // A card can carry a folder beside the game's that is no application of
+        // its own: an .app with no UID (Tony Hawk's Pro Skater's 416-byte
+        // "tony", next to "tonyhawk"), or none at all. When the folders are not
+        // one game or its <code> and <code>_1 builds, those are left out.
+        const auto is_pair = [](const std::vector<std::string> &f) {
+            return (f.size() == 2) && (std_string_ends_with(f[0], "_1") != std_string_ends_with(f[1], "_1"));
+        };
+        if ((folders.size() > 2) || ((folders.size() == 2) && !is_pair(folders))) {
+            std::vector<std::string> apps;
+            for (const std::string &f : folders) {
+                if (ngage_app_uid3(system_apps_folder_path, f) != 0) {
+                    apps.push_back(f);
+                }
             }
-        } else {
+            if (!apps.empty()) {
+                folders = apps;
+            }
+        }
+
+        if (folders.empty()) {
             return ngage_game_card_no_game_data_folder;
         }
+        if (folders.size() > 2) {
+            return ngage_game_card_more_than_one_data_folder;
+        }
+
+        std::string specific_app = folders[0];
+        std::string specific_app_2 = (folders.size() == 2) ? folders[1] : std::string();
 
         // Two folders are only ever the `<code>` and `<code>_1` builds of one title.
         std::string base_app = specific_app;

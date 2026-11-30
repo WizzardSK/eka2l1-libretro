@@ -6,8 +6,10 @@
 #include <common/log.h>
 #include <common/thread.h>
 #include <drivers/graphics/backend/context_libretro.h>
+#include <kernel/kernel.h>
 
 #include <chrono>
+#include <thread>
 
 namespace eka2l1::libretro {
     // EKA2L1 runs its Symbian OS on a thread of its own and has no "run one
@@ -27,6 +29,7 @@ namespace eka2l1::libretro {
         }
 
         should_quit_.store(false);
+        os_thread_done_.store(false);
         frame_ready_ = false;
         present_status_ = 0;
         frame_width_.store(0);
@@ -109,6 +112,7 @@ namespace eka2l1::libretro {
         while (!should_quit_.load()) {
             symsys->loop();
         }
+        os_thread_done_.store(true);
     }
 
     void emulator::shut_down() {
@@ -122,6 +126,17 @@ namespace eka2l1::libretro {
         }
 
         if (os_thread_ && os_thread_->joinable()) {
+            // With no guest thread to run (a title that did not start, or
+            // one waiting on a timer) the scheduler idles on an event that
+            // only a new ready thread sets: woken until the thread is out
+            while (!os_thread_done_.load()) {
+                if (symsys) {
+                    if (kernel_system *kern = symsys->get_kernel_system()) {
+                        kern->stop_cores_idling();
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
             os_thread_->join();
         }
 

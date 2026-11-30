@@ -426,23 +426,23 @@ namespace eka2l1::libretro {
         // The folder that runs is the one left with its registration (.aif);
         // the application's UID is the third UID of its image's header
         const std::string drive_e = eka2l1::add_path(conf.storage, "/drives/e/");
+        // (and one with an application UID: a stub such as Tony Hawk's "tony"
+        // has an .aif and an .app that names none)
         std::string folder;
+        std::uint32_t uids[3] = {};
         for (const std::string &candidate : folders) {
             const std::string aif = common::resolve_case_insensitive_path(drive_e, "system/apps/" + candidate + "/" + candidate + ".aif");
-            if (common::exists(aif)) {
+            const std::string app = common::resolve_case_insensitive_path(drive_e, "system/apps/" + candidate + "/" + candidate + ".app");
+            std::ifstream image(app, std::ios::binary);
+            std::uint32_t read_uids[3] = {};
+            if (common::exists(aif) && image.read(reinterpret_cast<char *>(read_uids), sizeof(read_uids)) && (read_uids[2] != 0)) {
                 folder = candidate;
+                std::copy(read_uids, read_uids + 3, uids);
                 break;
             }
         }
         if (folder.empty()) {
             LOG_ERROR(FRONTEND_CMDLINE, "The game card was copied, but none of its applications is registered");
-            return false;
-        }
-        const std::string app = common::resolve_case_insensitive_path(drive_e, "system/apps/" + folder + "/" + folder + ".app");
-        std::ifstream image(app, std::ios::binary);
-        std::uint32_t uids[3] = {};
-        if (!image.read(reinterpret_cast<char *>(uids), sizeof(uids)) || uids[2] == 0) {
-            LOG_ERROR(FRONTEND_CMDLINE, "Cannot read the UID of {}", app);
             return false;
         }
 
