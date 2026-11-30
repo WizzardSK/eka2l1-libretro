@@ -31,13 +31,7 @@ void CFbsDrawDeviceByteBuffer::ReadLineRaw(TInt aX, TInt aY, TInt aLength, TAny 
     if (aX + aLength > LongWidth())
         PanicAtTheEndOfTheWorld();
 
-    TUint8 *pixelStart = GetPixelStartAddress(aX, aY);
-    TInt iterator = 0;
-
-    while (iterator < aLength) {
-        Mem::Copy(reinterpret_cast<TUint8 *>(aBuffer) + iterator * iByteCount, pixelStart, 2);
-        pixelStart += iByteCount;
-    }
+    Mem::Copy(aBuffer, GetPixelStartAddress(aX, aY), aLength * iByteCount);
 }
 
 void CFbsDrawDeviceByteBuffer::WriteRgb(TInt aX, TInt aY, TRgb aColor, CGraphicsContext::TDrawMode aDrawMode) {
@@ -94,6 +88,15 @@ void CFbsDrawDeviceByteBuffer::WriteLine(TInt aX, TInt aY, TInt aLength, TUint32
 
     if (aX + aLength > LongWidth())
         PanicAtTheEndOfTheWorld();
+
+    if (ReplacesOpaquePixel(aDrawMode)) {
+        TUint16 *dest = reinterpret_cast<TUint16 *>(pixelAddress);
+        const TUint16 *src = reinterpret_cast<const TUint16 *>(aBuffer);
+        const TUint16 mask = (iDisplayMode == EColor4K) ? 0x0FFF : 0xFFFF;
+        for (TInt x = 0; x < aLength; ++x)
+            dest[x] = src[x] & mask;
+        return;
+    }
 
     for (TInt x = aX; x < aX + aLength; x++) {
         // Try to reduce if calls pls

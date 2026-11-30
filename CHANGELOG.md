@@ -4,6 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## November 2026
 
+- Merged upstream EKA2L1 up to c1d921acc (480 commits since 11f5b6cd1: the ekalynx ARM recompiler faster, kernel fixes, host and guest paths as types of their own, devices from archives of Nokia flash files, libarchive with a RAR fix). The core follows upstream's path types.
 - Closing content no longer hangs when no guest thread is running (a game card that did not start, or a title idling on a timer): the kernel's idle wait is woken until the emulator's thread is out. RetroArch waited for it forever.
 - Game cards with a folder beside the game's that is no application (Tony Hawk's Pro Skater's "tony", an .app with no UID) install: such folders are left out when choosing the card's game, which failed with "more than one data folder".
 - Content: a classic N-Gage game card - the contents of its MMC as a `.zip`, a `.7z`, a `.rar` or a folder - is copied onto drive E before the phone boots and its game launched; the next load of the same file launches it straight away. Until now only installable packages (`.sis`, `.sisx`, `.n-gage`) could be loaded, and the N-Gage's own games are not packages.

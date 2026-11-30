@@ -25,6 +25,7 @@
 #include <cassert>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <queue>
 #include <set>
@@ -48,6 +49,7 @@
 #include <services/window/protocol.h>
 #include <services/window/scheduler.h>
 #include <services/window/screen.h>
+#include <services/window/surface.h>
 
 #include <kernel/server.h>
 #include <mem/ptr.h>
@@ -239,6 +241,7 @@ namespace eka2l1::epoc {
         void set_pointer_cursor_position(service::ipc_context &ctx, ws_cmd &cmd);
         void get_number_of_screen(service::ipc_context &ctx, ws_cmd &cmd);
         void add_raw_event(service::ipc_context &ctx, ws_cmd &cmd);
+        void add_key_event(service::ipc_context &ctx, ws_cmd &cmd);
         void set_keyboard_repeat_rate(service::ipc_context &ctx, ws_cmd &cmd);
         void get_keyboard_repeat_rate(service::ipc_context &ctx, ws_cmd &cmd);
         void get_focus_screen(service::ipc_context &ctx, ws_cmd &cmd);
@@ -375,10 +378,12 @@ namespace eka2l1 {
             clients;
 
         common::ini_file ws_config;
-        bool loaded{ false };
+        // Frontend threads read screens too, so the lazy base init has to run exactly once.
+        std::atomic<bool> loaded{ false };
+        std::mutex base_init_lock_;
         // Answered on first input: the frontend may mount drive Z only after this server exists.
-        std::optional<bool> uiq_2_device_;
-        bool is_uiq_2_device();
+        std::optional<int> uiq_version_;
+        std::int32_t uiq_scancode(const std::int32_t scancode);
 
         std::atomic<epoc::ws::uid> key_capture_uid_counter{ 0 };
         std::atomic<epoc::ws::uid> obj_uid{ 0 };
@@ -392,6 +397,7 @@ namespace eka2l1 {
         epoc::pointer_cursor_mode cursor_mode_{ epoc::pointer_cursor_mode::fixed };
 
         epoc::bitmap_cache bmp_cache;
+        epoc::surface_registry surface_registry_;
         epoc::animation_scheduler anim_sched;
 
         fbs_server *fbss{ nullptr };
@@ -457,6 +463,10 @@ namespace eka2l1 {
 
         epoc::ws::uid next_uid() {
             return ++obj_uid;
+        }
+
+        epoc::surface_registry &surfaces() {
+            return surface_registry_;
         }
 
         epoc::bitmap_cache *get_bitmap_cache() {
@@ -548,7 +558,7 @@ namespace eka2l1 {
         void do_base_init();
 
         void send_event_to_window_group(epoc::window_group *group, const epoc::event &evt);
-        void send_event_to_window_groups(const epoc::event &evt);
+        void send_event_to_window_groups(const epoc::event &evt, const bool one_per_client = false);
 
         void send_screen_change_events(epoc::screen *scr);
         void send_focus_group_change_events(epoc::screen *scr);

@@ -31,7 +31,7 @@
 #include <drivers/itc.h>
 
 #include <kernel/kernel.h>
-#include <kernel/timing.h>
+#include <chrono>
 #include <thread>
 
 namespace eka2l1::epoc {
@@ -54,13 +54,31 @@ namespace eka2l1::epoc {
             epoc::canvas_base *cv = reinterpret_cast<epoc::canvas_base*>(win);
             bitmap_cache_ = cv->client->get_ws().get_bitmap_cache();
 
-            if (cv->can_be_physically_seen() && cv->surface_streaming()) {
+            if (cv->is_visible() && !cv->surface_visible_region().empty() && cv->surface_streaming()) {
                 streaming_window_ = cv;
             }
 
             if (cv->draw(builder_))
                 total_redrawed_++;
 
+            return false;
+        }
+    };
+
+    // A new surface frame is drawn under the descendants, so they must replay their content over it.
+    struct surface_descendant_redraw_walker : public window_tree_walker {
+        common::region region_;
+
+        bool do_it(window *win) override {
+            if (win->type != window_kind::client) {
+                return false;
+            }
+            epoc::canvas_base *cv = reinterpret_cast<epoc::canvas_base *>(win);
+            if (cv->is_visible() && cv->background_surface_.changed()) {
+                common::region below = cv->descendants_visible_region();
+                below.clip(cv->abs_rect);
+                region_.add_region(below);
+            }
             return false;
         }
     };
@@ -140,7 +158,6 @@ namespace eka2l1::epoc {
         , disp_mode(display_mode::color16ma)
         , dsa_disp_mode(display_mode::color16ma)
         , dsa_disp_mode_initial(display_mode::color16ma)
-        , last_vsync(0)
         , last_fps_check(0)
         , last_fps(0)
         , frame_passed_per_sec(0)
@@ -163,6 +180,13 @@ namespace eka2l1::epoc {
             launcher->set_receive_focus(true);
             host_launcher_group = std::move(launcher);
         }
+        for (std::size_t i = 0; i < scr_config.modes.size(); i++) {
+            if (scr_config.modes[i].defined) {
+                crr_mode = static_cast<std::uint8_t>(i);
+                break;
+            }
+        }
+
         disp_mode = current_mode().disp_mode;
         dsa_disp_mode = current_mode().dsa_disp_mode;
         dsa_disp_mode_initial = current_mode().dsa_disp_mode;
@@ -170,7 +194,7 @@ namespace eka2l1::epoc {
         // A wsini can list several unrotated modes (P900 has 208x320 and 208x208); the
         // first one is the physical panel, the rest are alternative layouts.
         for (std::size_t i = 0; i < scr_config.modes.size(); i++) {
-            if (scr_config.modes[i].rotation == 0) {
+            if (scr_config.modes[i].defined && (scr_config.modes[i].rotation == 0)) {
                 physical_mode = static_cast<std::uint8_t>(i);
                 break;
             }
@@ -193,23 +217,16 @@ namespace eka2l1::epoc {
         delete pitcher;
     }
 
-    void screen::reset_dsa_depth_guess() {
+    void screen::reset_framebuffer_tracking() {
         dsa_disp_mode = dsa_disp_mode_initial;
         if (!screen_buffer_chunk) {
             return;
         }
 
-        if (dsa_disp_mode != disp_mode) {
-            const eka2l1::vec2 buffer_size = current_mode().size;
-            const std::size_t narrow_bytes = epoc::get_byte_width(buffer_size.x,
-                epoc::get_bpp_from_display_mode(dsa_disp_mode)) * buffer_size.y;
-            const std::size_t wide_bytes = epoc::get_byte_width(buffer_size.x,
-                epoc::get_bpp_from_display_mode(disp_mode)) * buffer_size.y;
-            if (wide_bytes > narrow_bytes) {
-                std::fill(screen_buffer_ptr() + narrow_bytes, screen_buffer_ptr() + wide_bytes,
-                    SCREEN_BUFFER_UNTOUCHED_FILL);
-            }
-        }
+        const std::size_t narrow_bytes = screen_buffer_byte_width(dsa_disp_mode_initial) * current_mode().size.y;
+        const std::size_t wide_bytes = screen_buffer_byte_width(disp_mode) * current_mode().size.y;
+        framebuffer_depth.reset(screen_buffer_ptr() + narrow_bytes,
+            wide_bytes > narrow_bytes ? wide_bytes - narrow_bytes : 0);
         if (direct_framebuffer_mapped) {
             direct_framebuffer.reset(screen_buffer_ptr(), screen_buffer_byte_width(dsa_disp_mode), current_mode().size.y);
         }
@@ -225,33 +242,49 @@ namespace eka2l1::epoc {
         direct_framebuffer.reset(screen_buffer_ptr(), screen_buffer_byte_width(dsa_disp_mode), current_mode().size.y);
     }
 
-    bool screen::update_direct_framebuffer() {
-        return screen_buffer_chunk && direct_framebuffer.update(screen_buffer_ptr(),
+    bool screen::update_direct_framebuffer(framebuffer_update_source source) {
+        if (!screen_buffer_chunk) {
+            return false;
+        }
+
+        const display_mode previous_mode = dsa_disp_mode;
+        if (dsa_disp_mode_initial != disp_mode) {
+            const std::size_t narrow_bytes = screen_buffer_byte_width(dsa_disp_mode_initial) * current_mode().size.y;
+            dsa_disp_mode = framebuffer_depth.update(source, screen_buffer_ptr() + narrow_bytes)
+                ? disp_mode : dsa_disp_mode_initial;
+        }
+
+        if (!direct_framebuffer_mapped) {
+            return false;
+        }
+        const bool pixels_changed = direct_framebuffer.update(screen_buffer_ptr(),
             screen_buffer_byte_width(dsa_disp_mode), current_mode().size.y);
+        const bool format_changed = previous_mode != dsa_disp_mode;
+        if (format_changed) {
+            direct_framebuffer.invalidate();
+        }
+        return pixels_changed || format_changed;
     }
 
     void screen::present_framebuffer(drivers::graphics_driver *driver, kernel_system *kern,
         const eka2l1::rect *symbian_rects, const std::uint32_t rect_count) {
+        if (!driver) {
+            return;
+        }
+
         // Update the DSA screen texture
         const epoc::config::screen_mode &mode_info = current_mode();
         const eka2l1::vec2 screen_size = mode_info.size;
 
         const char *data_ptr = reinterpret_cast<const char *>(screen_buffer_ptr());
 
-        // WINDOWMODE tells us what WSERV composes in, not what a direct screen
-        // access client writes into the panel buffer. Most EKA1 guests take the
-        // reported mode and write that many bytes per pixel, but a few hardcode
-        // 16-bit pixels and would be shredded by a 32-bit upload. The two cases
-        // are distinguishable: at 16 bits the guest only ever fills the first
-        // half of the (always 32-bit sized) buffer. Start narrow and widen the
-        // moment anything lands in the upper half.
-        const bool dsa_depth_changed = promote_dsa_depth_if_deep_pixels_written();
+        const display_mode framebuffer_mode = dsa_disp_mode;
+        const bool texture_format_changed = dsa_texture_mode != framebuffer_mode;
 
-        // Every writer lays its rows out at the pitch the screen reports, so read
-        // it back with that one. Only a 32-bit framebuffer is ever padded.
-        const std::uint32_t bits_per_pixel = epoc::get_bpp_from_display_mode(dsa_disp_mode);
+        // Use the selected layout consistently for the upload and its texture.
+        const std::uint32_t bits_per_pixel = epoc::get_bpp_from_display_mode(framebuffer_mode);
         const std::size_t tight_screen_pitch = mode_info.size.x * sizeof(std::uint32_t);
-        const std::size_t framebuffer_pitch = screen_buffer_byte_width(dsa_disp_mode);
+        const std::size_t framebuffer_pitch = screen_buffer_byte_width(framebuffer_mode);
         const std::size_t screen_pitch = common::max(framebuffer_pitch, tight_screen_pitch);
         const std::size_t buffer_size = screen_pitch * mode_info.size.y;
         const std::size_t pixels_per_line = (screen_pitch != tight_screen_pitch)
@@ -260,7 +293,7 @@ namespace eka2l1::epoc {
 
         std::unique_lock<std::mutex> guard(screen_mutex);
 
-        if (dsa_depth_changed && dsa_texture) {
+        if (texture_format_changed && dsa_texture) {
             // The transfer texture was made for the old depth; drop it and let the
             // block below build one that matches.
             drivers::graphics_command_builder discard_builder;
@@ -284,6 +317,7 @@ namespace eka2l1::epoc {
             guard.lock();
 
             dsa_texture = bitmap_handle;
+            dsa_texture_mode = framebuffer_mode;
         }
 
         if (!screen_texture) {
@@ -299,7 +333,7 @@ namespace eka2l1::epoc {
 
         // NOTE: This is a hack for some apps that dont fill alpha
         // TODO: Figure out why or better solution (maybe the display mode is not really correct?)
-        switch (dsa_disp_mode) {
+        switch (framebuffer_mode) {
         case epoc::display_mode::color16m:
         case epoc::display_mode::color16mu:
         case epoc::display_mode::color16ma:
@@ -312,9 +346,7 @@ namespace eka2l1::epoc {
             break;
         }
 
-        // 270 rotation clock-wise makes screen content comes from the top where camera lies, to down where the ports reside.
-        // That makes it a standard, non-flip landscape. 0 is obviously standard too. Therefore mode 90 and 180 needs flip.
-        const float rotation_draw = ((mode_info.rotation == 90) || (mode_info.rotation == 180)) ? 180.0f : 0.0f;
+        const float rotation_draw = is_framebuffer_upside_down() ? 180.0f : 0.0f;
 
         builder.bind_bitmap(screen_texture);
         builder.set_feature(drivers::graphics_feature::clipping, false);
@@ -334,7 +366,7 @@ namespace eka2l1::epoc {
             draw_area(eka2l1::rect(eka2l1::vec2(0, first), eka2l1::vec2(screen_size.x, end - first)));
         };
 
-        if (direct_framebuffer_mapped) {
+        if (direct_framebuffer_mapped && !(symbian_rects && rect_count)) {
             const auto &rows = direct_framebuffer.written_rows();
             for (int y = 0; y < static_cast<int>(rows.size());) {
                 if (!rows[y]) {
@@ -348,27 +380,19 @@ namespace eka2l1::epoc {
                 draw_rows(first, y);
             }
         } else if (symbian_rects && rect_count) {
-            // A DSA client only writes inside its region; elsewhere the buffer holds stale pixels
-            // that must not cover the windows now on top of it.
-            std::vector<eka2l1::rect> clip_rects;
+            common::region visible_region;
             if (active_dsa_count_ > 0) {
                 window_dsa_region_walker dsa_walker;
                 root->walk_tree(&dsa_walker, epoc::window_tree_walk_style::bonjour_children);
-                clip_rects = std::move(dsa_walker.region_.rects_);
+                visible_region = std::move(dsa_walker.region_);
             } else {
-                clip_rects.push_back(eka2l1::rect(eka2l1::vec2(0, 0), screen_size));
+                visible_region.add_rect(eka2l1::rect(eka2l1::vec2(0, 0), screen_size));
             }
 
-            for (std::uint32_t i = 0; i < rect_count; i++) {
-                eka2l1::rect area = symbian_rects[i];
-                area.transform_from_symbian_rectangle();
-
-                for (const eka2l1::rect &clip : clip_rects) {
-                    const eka2l1::rect clipped = area.intersect(clip);
-                    if (clipped.valid()) {
-                        draw_area(clipped);
-                    }
-                }
+            const common::region update_region = explicit_framebuffer_update_region(symbian_rects, rect_count,
+                visible_region, direct_framebuffer_mapped && active_dsa_count_ > 0);
+            for (const eka2l1::rect &area : update_region.rects_) {
+                draw_area(area);
             }
         } else {
             draw_rows(0, screen_size.y);
@@ -392,45 +416,6 @@ namespace eka2l1::epoc {
         fire_screen_redraw_callbacks(true);
     }
 
-    bool screen::promote_dsa_depth_if_deep_pixels_written() {
-        if (dsa_disp_mode == disp_mode) {
-            return false;
-        }
-
-        if (!screen_buffer_chunk) {
-            return false;
-        }
-
-        // The buffer is always allocated for the composed mode, so a guest writing at the
-        // narrower depth leaves the tail of every frame untouched. Anything in there can
-        // only have come from the guest: the WSERV write-back honours dsa_disp_mode too.
-        const eka2l1::vec2 buffer_size = current_mode().size;
-        const std::size_t narrow_bytes = epoc::get_byte_width(buffer_size.x,
-            epoc::get_bpp_from_display_mode(dsa_disp_mode)) * buffer_size.y;
-        const std::size_t wide_bytes = epoc::get_byte_width(buffer_size.x,
-            epoc::get_bpp_from_display_mode(disp_mode)) * buffer_size.y;
-
-        if (wide_bytes <= narrow_bytes) {
-            dsa_disp_mode = disp_mode;
-            return true;
-        }
-
-        const std::uint8_t *tail = screen_buffer_ptr() + narrow_bytes;
-        const std::size_t tail_size = wide_bytes - narrow_bytes;
-
-        for (std::size_t i = 0; i < tail_size; i++) {
-            if (tail[i] != SCREEN_BUFFER_UNTOUCHED_FILL) {
-                LOG_INFO(SERVICE_WINDOW, "Direct screen access writes {} bit pixels, switching the framebuffer format",
-                    epoc::get_bpp_from_display_mode(disp_mode));
-
-                dsa_disp_mode = disp_mode;
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     void screen::sync_screen_buffer_data(drivers::graphics_driver *driver) {
         std::uint8_t *buffer_ptr = screen_buffer_ptr();
         const config::screen_mode &crrmode = current_mode();
@@ -442,7 +427,7 @@ namespace eka2l1::epoc {
             drivers::read_bitmap(driver, screen_texture, eka2l1::point(0, 0), eka2l1::object_size(crrmode.size),
                 bits_per_pixel, buffer_ptr);
 
-            if ((crrmode.rotation == 90) || (crrmode.rotation == 180)) {
+            if (is_framebuffer_upside_down()) {
                 flip_screen_image(buffer_ptr, tight_pitch, crrmode.size.y);
             }
             if (direct_framebuffer_mapped) {
@@ -455,7 +440,7 @@ namespace eka2l1::epoc {
         drivers::read_bitmap(driver, screen_texture, eka2l1::point(0, 0), eka2l1::object_size(crrmode.size),
             bits_per_pixel, tight_buffer.data());
 
-        if ((crrmode.rotation == 90) || (crrmode.rotation == 180)) {
+        if (is_framebuffer_upside_down()) {
             flip_screen_image(tight_buffer.data(), tight_pitch, crrmode.size.y);
         }
 
@@ -483,6 +468,11 @@ namespace eka2l1::epoc {
         builder.set_feature(eka2l1::drivers::graphics_feature::stencil_test, false);
 
         const bool full_redraw = flags_ & FLAG_SERVER_REDRAW_PENDING;
+        if (!full_redraw && region_redraw_supported()) {
+            surface_descendant_redraw_walker surface_walker;
+            root->walk_tree(&surface_walker, epoc::window_tree_walk_style::bonjour_children);
+            server_redraw_region_.add_region(surface_walker.region_);
+        }
         region_redraw_active_ = !full_redraw && !server_redraw_region_.empty();
         if (region_redraw_active_) {
             // Windows replay their stores over what is on screen, clipped to the region.
@@ -523,6 +513,10 @@ namespace eka2l1::epoc {
     }
 
     void screen::redraw(drivers::graphics_driver *driver) {
+        if (!driver) {
+            return;
+        }
+
         if (!screen_texture) {
             set_screen_mode(nullptr, driver, crr_mode);
         }
@@ -569,6 +563,10 @@ namespace eka2l1::epoc {
     }
 
     void screen::resize(drivers::graphics_driver *driver, const eka2l1::vec2 &new_size) {
+        if (!driver) {
+            return;
+        }
+
         // Make command list first, and bind our screen bitmap
         drivers::graphics_command_builder builder;
         bool need_bind = true;
@@ -636,7 +634,7 @@ namespace eka2l1::epoc {
         requested_ui_scale_factor = setting.screen_upscale;
 
         if (driver) {
-            driver->set_upscale_shader(setting.filter_shader_path);
+            driver->set_upscale_shader(setting.filter_shader_name);
         }
     }
 
@@ -653,7 +651,7 @@ namespace eka2l1::epoc {
         setting.screen_upscale = requested_ui_scale_factor;
 
         if (driver) {
-            setting.filter_shader_path = driver->get_active_upscale_shader();
+            setting.filter_shader_name = driver->get_active_upscale_shader();
         }
     }
 
@@ -702,23 +700,24 @@ namespace eka2l1::epoc {
                 flags_ &= ~FLAG_SCREEN_UPSCALE_FACTOR_LOCK;
             }
 
+            // Restore the group's saved settings before the callbacks, so the orientation its app asks for wins
             if (new_focus_screen) {
                 serv->set_focus_screen(new_focus_screen);
 
                 alternative_focus->gain_focus();
 
-                serv->send_focus_group_change_events(new_focus_screen);
-                new_focus_screen->fire_focus_change_callbacks(focus_change_target);
-
                 new_focus_screen->restore_from_config(serv->get_graphics_driver(),
                     alternative_focus->saved_setting, serv);
+
+                serv->send_focus_group_change_events(new_focus_screen);
+                new_focus_screen->fire_focus_change_callbacks(focus_change_target);
             } else if (focus && is_me_currently_focus) {
                 focus->gain_focus();
 
+                restore_from_config(serv->get_graphics_driver(), focus->saved_setting, serv);
+
                 serv->send_focus_group_change_events(this);
                 fire_focus_change_callbacks(focus_change_target);
-
-                restore_from_config(serv->get_graphics_driver(), focus->saved_setting, serv);
             }
         }
 
@@ -740,6 +739,19 @@ namespace eka2l1::epoc {
 
     void screen::fire_screen_redraw_callbacks(const bool is_dsa) {
         const std::lock_guard<std::mutex> guard(screen_redraw_callback_mutex);
+        if (is_dsa) {
+            const auto now = std::chrono::steady_clock::now().time_since_epoch();
+            const auto tnow = std::chrono::duration_cast<std::chrono::microseconds>(now).count();
+            const std::uint64_t delta_fps = tnow - last_fps_check;
+            if (delta_fps >= common::microsecs_per_sec) {
+                last_fps = frame_passed_per_sec;
+                last_fps_check = tnow;
+
+                frame_passed_per_sec = 0;
+            }
+
+            frame_passed_per_sec++;
+        }
 
         for (auto &callback : screen_redraw_callbacks) {
             if (callback.second)
@@ -799,7 +811,7 @@ namespace eka2l1::epoc {
 
     void screen::set_screen_mode(window_server *winserv, drivers::graphics_driver *drv, const int mode) {
         const auto *new_mode = mode_info(mode);
-        if (!new_mode) {
+        if (!new_mode || !new_mode->defined) {
             return;
         }
 
@@ -820,9 +832,9 @@ namespace eka2l1::epoc {
         if (really_changed) {
             disp_mode = new_mode->disp_mode;
             dsa_disp_mode_initial = new_mode->dsa_disp_mode;
-            reset_dsa_depth_guess();
+            reset_framebuffer_tracking();
 
-            if (dsa_texture) {
+            if (drv && dsa_texture) {
                 drivers::graphics_command_builder builder;
                 builder.destroy_bitmap(dsa_texture);
                 auto commands = builder.retrieve_command_list();
@@ -856,31 +868,9 @@ namespace eka2l1::epoc {
         }
     }
 
-    void screen::vsync(ntimer *timing, std::uint64_t &next_vsync_us) {
-        const std::uint64_t tnow = common::get_current_utc_time_in_microseconds_since_epoch();
-
-        std::uint64_t delta = tnow - last_vsync;
-
-        const std::uint64_t microsecs_a_frame = 1000000 / refresh_rate;
-
-        if (delta < microsecs_a_frame) {
-            next_vsync_us = microsecs_a_frame - delta;
-        } else {
-            next_vsync_us = 0;
-        }
-
-        // Skip last vsync to next frame
-        last_vsync = ((tnow + microsecs_a_frame - 1) / microsecs_a_frame) * microsecs_a_frame;
-
-        const std::uint64_t delta_fps = tnow - last_fps_check;
-        if (delta_fps >= common::microsecs_per_sec) {
-            last_fps = frame_passed_per_sec;
-            last_fps_check = tnow;
-
-            frame_passed_per_sec = 0;
-        }
-
-        frame_passed_per_sec++;
+    std::uint64_t screen::vsync_delay_us() {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        return vsync_clock.wait_us(std::chrono::duration_cast<std::chrono::microseconds>(now).count(), refresh_rate);
     }
 
     const epoc::config::screen_mode *screen::mode_info(const int number) const {
@@ -910,7 +900,7 @@ namespace eka2l1::epoc {
         } else {
             // We need to confirm this rotation exists
             for (std::size_t i = 0; i < scr_config.modes.size(); i++) {
-                if (scr_config.modes[i].rotation == rot) {
+                if (scr_config.modes[i].defined && (scr_config.modes[i].rotation == rot)) {
                     // Reset the UI rotation
                     ui_rotation = 0;
                     set_screen_mode(winserv, drv, static_cast<int>(i));
@@ -940,6 +930,17 @@ namespace eka2l1::epoc {
         return reinterpret_cast<std::uint8_t *>(screen_buffer_chunk->host_base()) + sizeof(std::uint16_t) * WORD_PALETTE_ENTRIES_COUNT;
     }
 
+    bool screen::is_framebuffer_upside_down() const {
+        // A panel framebuffer reads 270 as the standard landscape, so 90 and 180 arrive flipped.
+        // A ScreenPlay framebuffer is a surface already turned to the device orientation.
+        if (is_screenplay_architecture()) {
+            return false;
+        }
+
+        const int rotation = current_mode().rotation;
+        return (rotation == 90) || (rotation == 180);
+    }
+
     std::uint32_t screen::screen_buffer_byte_width() const {
         return screen_buffer_byte_width(disp_mode);
     }
@@ -949,7 +950,8 @@ namespace eka2l1::epoc {
 
         // The buffer is laid out for the mode currently displayed, not for the panel's
         // native orientation, so a rotated mode gets its own row length.
-        const std::uint32_t tight_pitch = epoc::get_byte_width(current_mode().size.x, bits_per_pixel);
+        const std::uint32_t row_pixels = common::max<std::uint32_t>(current_mode().size.x, min_row_pixels_);
+        const std::uint32_t tight_pitch = epoc::get_byte_width(row_pixels, bits_per_pixel);
 
         // ScreenPlay phones expose their 32-bit display framebuffer with a
         // 64-byte-aligned pitch. Keep older bitmap-screen architectures on
@@ -988,7 +990,9 @@ namespace eka2l1::epoc {
                         // The region that window can render is the region intersects with the current available left region
                         // Eliminating the intersected region that is reserved for this window, we got the next region left to go on.
                         winuser->visible_region = winuser->visible_region.intersect(visible_left_region_);
-                        visible_left_region_.eliminate(winuser->visible_region);
+                        if (!winuser->is_translucent()) {
+                            visible_left_region_.eliminate(winuser->visible_region);
+                        }
                     }
                 }
 
@@ -1026,7 +1030,7 @@ namespace eka2l1::epoc {
 
     void screen::ref_dsa_usage() {
         if (active_dsa_count_ == 0) {
-            reset_dsa_depth_guess();
+            reset_framebuffer_tracking();
         }
 
         active_dsa_count_++;

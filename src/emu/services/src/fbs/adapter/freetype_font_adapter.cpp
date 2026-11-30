@@ -21,11 +21,41 @@
 #include <common/log.h>
 
 #include <services/fbs/adapter/freetype_font_adapter.h>
+#include <algorithm>
+#include <cstring>
 #include <memory>
 
 #include <freetype/tttables.h>
 
 namespace eka2l1::epoc::adapter {
+    static bool has_truetype_glyph_tables(FT_Face face) {
+        FT_ULong length = 0;
+        if (FT_Load_Sfnt_Table(face, FT_MAKE_TAG('g', 'l', 'y', 'f'), 0, nullptr, &length)) {
+            return true;
+        }
+
+        const auto *head = static_cast<TT_Header *>(FT_Get_Sfnt_Table(face, FT_SFNT_HEAD));
+        const auto *maxp = static_cast<TT_MaxProfile *>(FT_Get_Sfnt_Table(face, FT_SFNT_MAXP));
+        const auto *hhea = static_cast<TT_HoriHeader *>(FT_Get_Sfnt_Table(face, FT_SFNT_HHEA));
+        if (!head || !maxp || !hhea || (hhea->number_Of_HMetrics > maxp->numGlyphs)) {
+            return false;
+        }
+
+        // Compact ROM fonts retain SFNT headers but compress these tables in a
+        // format FreeType does not decode. Accepting them exposes empty glyphs.
+        const FT_ULong loca_size = (static_cast<FT_ULong>(maxp->numGlyphs) + 1)
+            * (head->Index_To_Loc_Format == 0 ? 2 : 4);
+        length = 0;
+        if (FT_Load_Sfnt_Table(face, FT_MAKE_TAG('l', 'o', 'c', 'a'), 0, nullptr, &length) || (length < loca_size)) {
+            return false;
+        }
+
+        const FT_ULong hmtx_size = static_cast<FT_ULong>(hhea->number_Of_HMetrics) * 4
+            + static_cast<FT_ULong>(maxp->numGlyphs - hhea->number_Of_HMetrics) * 2;
+        length = 0;
+        return !FT_Load_Sfnt_Table(face, FT_MAKE_TAG('h', 'm', 't', 'x'), 0, nullptr, &length) && (length >= hmtx_size);
+    }
+
     struct freetype_lib_raii {
         FT_Library lib_{};
 
@@ -116,6 +146,10 @@ namespace eka2l1::epoc::adapter {
                 LOG_ERROR(SERVICE_FBS, "FreeType failed to read face from memory, error: {}", FT_Error_String(err));
                 continue;
             }
+            if (!has_truetype_glyph_tables(face)) {
+                FT_Done_Face(face);
+                continue;
+            }
             faces_.push_back(face);
         }
 
@@ -163,7 +197,18 @@ namespace eka2l1::epoc::adapter {
             return 0;
         }
 
-        return faces_[idx]->size->metrics.height - faces_[idx]->size->metrics.ascender + faces_[idx]->size->metrics.descender;
+        FT_Face face = faces_[idx];
+        FT_Pos gap = face->size->metrics.height - face->size->metrics.ascender + face->size->metrics.descender;
+
+        if (FT_IS_SFNT(face)) {
+            if (const TT_OS2 *os2 = reinterpret_cast<const TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2))) {
+                if (os2->version != 0xFFFF) {
+                    gap = FT_MulFix(os2->sTypoLineGap, face->size->metrics.y_scale);
+                }
+            }
+        }
+
+        return static_cast<std::uint32_t>(std::max<short>(0, ft_convention_to_int_pixel(gap)));
     }
 
     bool freetype_font_adapter::get_face_attrib(const std::size_t idx, open_font_face_attrib &face_attrib) {
@@ -278,21 +323,26 @@ namespace eka2l1::epoc::adapter {
         character_metric.vertical_advance = ft_convention_to_int_pixel(glyph->metrics.vertAdvance);
         character_metric.bitmap_type = produced;
 
-        if (produced != glyph_bitmap_type::monochrome_glyph_bitmap) {
-            return bitmap.buffer;
-        }
-
         const std::int32_t width = static_cast<std::int32_t>(bitmap.width);
         const std::int32_t height = static_cast<std::int32_t>(bitmap.rows);
 
-        // Hinting grid-fits a monochrome glyph, so the bitmap is not the size
-        // the outline metrics describe. The client decodes the runs using these
-        // metrics, and reading a glyph as wider than it was encoded walks off
-        // the end of the shared chunk, so report what was actually rasterised.
+        // Clients read the glyph data using these metrics, so report the grid-fitted
+        // bitmap rather than the outline, as Symbian's FreeType rasteriser does.
         character_metric.width = static_cast<std::int16_t>(width);
         character_metric.height = static_cast<std::int16_t>(height);
         character_metric.horizontal_bearing_x = static_cast<std::int16_t>(glyph->bitmap_left);
         character_metric.horizontal_bearing_y = static_cast<std::int16_t>(glyph->bitmap_top);
+
+        if (produced != glyph_bitmap_type::monochrome_glyph_bitmap) {
+            // Antialiased glyph data is read as tightly packed rows.
+            if (bitmap.pitch > width) {
+                for (std::int32_t y = 1; y < height; y++) {
+                    std::memmove(bitmap.buffer + static_cast<std::ptrdiff_t>(y) * width,
+                        bitmap.buffer + static_cast<std::ptrdiff_t>(y) * bitmap.pitch, width);
+                }
+            }
+            return bitmap.buffer;
+        }
 
         // FreeType packs a monochrome row most significant bit first and pads
         // it to whole bytes; a Symbian glyph is one run of bits, least
@@ -501,7 +551,8 @@ namespace eka2l1::epoc::adapter {
         // TODO: Filling max depth?
         open_font_metrics metrics{};
         metrics.ascent = ft_convention_to_int_pixel(face->size->metrics.ascender);
-        metrics.descent = ft_convention_to_int_pixel(face->size->metrics.descender);
+        // FreeType's descender is negative; Symbian metrics store the descent as a positive distance.
+        metrics.descent = ft_convention_to_int_pixel(-face->size->metrics.descender);
         metrics.max_height = ft_convention_to_int_pixel(face->size->metrics.height);
         metrics.max_width = ft_convention_to_int_pixel(face->size->metrics.max_advance);
         metrics.max_depth = 0;

@@ -41,6 +41,7 @@
 
 #include <common/buffer.h>
 #include <loader/nvg.h>
+#include <loader/rom.h>
 
 #include <lunasvg.h>
 
@@ -568,7 +569,7 @@ namespace eka2l1 {
             }
         }
 
-        symfile source_file = ctx->sys->get_io_system()->open_file(name.value(), READ_MODE | BIN_MODE);
+        symfile source_file = ctx->sys->get_io_system()->open_file(eka2l1::guest_path{name.value()}, READ_MODE | BIN_MODE);
 
         if (!source_file) {
             ctx->complete(epoc::error_not_found);
@@ -770,6 +771,7 @@ namespace eka2l1 {
             bws_bmp->header_.bitmap_size = static_cast<std::uint32_t>(bws_bmp->header_.header_len + size_when_decomp);
 
             bws_bmp->header_.compression = epoc::bitmap_file_no_compression;
+            bws_bmp->compressed_in_ram_ = false;
             bws_bmp->post_construct(fbss);
 
             bmp = make_new<fbsbitmap>(fbss, bws_bmp, static_cast<bool>(load_options->share), support_dirty_bitmap);
@@ -1049,6 +1051,29 @@ namespace eka2l1 {
         return bmp;
     }
 
+    fbsbitmap *fbs_server::get_rom_bitmap(const address addr) {
+        if (!kern->get_rom_info() || !kern->is_address_in_rom(addr)) {
+            return nullptr;
+        }
+
+        if (auto ite = rom_bitmaps_.find(addr); ite != rom_bitmaps_.end()) {
+            return ite->second;
+        }
+
+        epoc::bitwise_bitmap *bws_bmp = eka2l1::ptr<epoc::bitwise_bitmap>(addr).get(kern->get_memory_system());
+        if (!bws_bmp || (bws_bmp->uid_ != epoc::bitwise_bitmap_uid)) {
+            return nullptr;
+        }
+
+        // CFbsBitmap::DuplicateInRom() contract. No owning server, so the ROM data is never freed;
+        // the extra reference keeps the wrapper alive.
+        fbsbitmap *bmp = make_new<fbsbitmap>(nullptr, bws_bmp, false, false);
+        bmp->ref();
+
+        rom_bitmaps_.emplace(addr, bmp);
+        return bmp;
+    }
+
     bool fbs_server::free_bitmap(fbsbitmap *bmp) {
         if (!bmp->bitmap_ || bmp->count > 0) {
             return false;
@@ -1098,11 +1123,18 @@ namespace eka2l1 {
             return (ptr < committed_end) ? static_cast<std::size_t>(committed_end - ptr) : 0;
         }
 
-        // Pixels always come out of one of the two chunks above, whatever the
-        // bitmap's age or format: even a bitmap read straight from a ROM MBM is
-        // decompressed into them (load_data_to_rom). A pointer that lands outside
-        // both was computed from a header field that no longer describes reality,
-        // and following it walks host memory the emulator does not own.
+        // Clients also use ROM bitmaps in place (see get_rom_bitmap()).
+        if (const loader::rom *rom = kern->get_rom_info()) {
+            const std::uint8_t *rom_begin = eka2l1::ptr<std::uint8_t>(rom->header.rom_base).get(kern->get_memory_system());
+
+            if (rom_begin && (ptr >= rom_begin) && (ptr < rom_begin + rom->header.rom_size)) {
+                return static_cast<std::size_t>(rom_begin + rom->header.rom_size - ptr);
+            }
+        }
+
+        // Any other pixels come out of one of the two chunks above. A pointer that
+        // lands outside them was computed from a header field that no longer
+        // describes reality, and following it walks host memory the emulator does not own.
         return 0;
     }
 
@@ -1131,8 +1163,7 @@ namespace eka2l1 {
         bmp_specs_legacy specs;
 
         const bool use_spec_legacy = ctx->get_argument_data_size(0) >= sizeof(bmp_specs_legacy);
-        const bool use_bmp_handles_writeback = (server<fbs_server>()->get_system()->get_symbian_version_use()
-            >= epocver::epoc10);
+        const bool use_bmp_handles_writeback = !use_spec_legacy && (ctx->get_argument_data_size(0) >= sizeof(bmp_specs_v2));
 
         std::uint32_t assign_uid = epoc::NORMAL_BITMAP_UID_REV2;
         std::uint32_t force_size = 0;
@@ -1343,15 +1374,18 @@ namespace eka2l1 {
             // Own a reference to the clean bitmap, until it is removed
             new_bmp->ref();
 
-            bmp_handles handle_info;
+            // Clients without a handle buffer keep the dirty bitmap and swap to the clean one later.
+            if (ctx->get_argument_max_data_size(3) >= sizeof(bmp_handles)) {
+                bmp_handles handle_info;
 
-            // Add this object to the object table!
-            handle_info.handle = obj_table_.add(new_bmp);
-            handle_info.server_handle = new_bmp->id;
-            handle_info.address_offset = server<fbs_server>()->host_ptr_to_guest_shared_offset(new_bmp->bitmap_);
+                // Add this object to the object table!
+                handle_info.handle = obj_table_.add(new_bmp);
+                handle_info.server_handle = new_bmp->id;
+                handle_info.address_offset = server<fbs_server>()->host_ptr_to_guest_shared_offset(new_bmp->bitmap_);
 
-            ctx->write_data_to_descriptor_argument(3, handle_info);
-            obj_table_.remove(handle);
+                ctx->write_data_to_descriptor_argument(3, handle_info);
+                obj_table_.remove(handle);
+            }
 
             // Notify dirty
             if (fbss->compressor)
@@ -1892,10 +1926,9 @@ namespace eka2l1 {
             return convert_to_rgba8888(serv, buf_stream, dest, file.sbm_headers[index], -1, static_cast<bitmap_file_compression>(file.sbm_headers[index].compression), make_standard_mask);
         }
 
-        // BITGDI treats only EGray256 as alpha; Avkon uses inverted stencils otherwise
-        // (BITBLT.CPP, EIKCLBD.CPP), so a stencil's white preserves the destination.
         void apply_icon_mask_alpha(std::uint8_t *icon_rgba, const std::uint8_t *mask_rgba,
-            const std::size_t width, const std::size_t height, const epoc::display_mode mask_mode) {
+            const std::size_t width, const std::size_t height, const epoc::display_mode mask_mode,
+            const icon_mask_composition composition) {
             if (!icon_rgba || !mask_rgba) {
                 return;
             }
@@ -1903,9 +1936,17 @@ namespace eka2l1 {
             const bool soft = (mask_mode == epoc::display_mode::gray256);
 
             for (std::size_t i = 0; i < width * height; i++) {
-                icon_rgba[i * 4 + 3] = soft
-                    ? mask_rgba[i * 4]
-                    : static_cast<std::uint8_t>(255 - mask_rgba[i * 4 + 3]);
+                const auto *pixel = mask_rgba + i * 4;
+                if (composition == icon_mask_composition::uiq) {
+                    // UIQ draws app icons with a non-inverted mask: white is opaque at every depth.
+                    icon_rgba[i * 4 + 3] = static_cast<std::uint8_t>((2 * pixel[0] + 5 * pixel[1] + pixel[2]) >> 3);
+                } else if (composition == icon_mask_composition::alf_canvas) {
+                    // ALF Canvas inverts EGray2 before ReplaceAlphaChannelL converts to Gray256.
+                    const std::uint8_t alpha = (2 * pixel[0] + 5 * pixel[1] + pixel[2]) >> 3;
+                    icon_rgba[i * 4 + 3] = mask_mode == epoc::display_mode::gray2 ? 255 - alpha : alpha;
+                } else {
+                    icon_rgba[i * 4 + 3] = soft ? pixel[0] : static_cast<std::uint8_t>(255 - pixel[3]);
+                }
             }
         }
     }

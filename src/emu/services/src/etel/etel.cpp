@@ -40,12 +40,12 @@ namespace eka2l1 {
 
     void supply_plpvariant_machine_id(system *sys) {
         io_system *io = sys->get_io_system();
-        if (!io->exist(u"Z:\\System\\Libs\\ConSvr.exe")) {
+        if (!io->exist(eka2l1::guest_path{u"Z:\\System\\Libs\\ConSvr.exe"})) {
             return;
         }
 
         const std::string &imei = sys->get_config()->imei;
-        symfile machine_id = io->open_file(u"C:\\System\\plpvar.ini", WRITE_MODE | BIN_MODE);
+        symfile machine_id = io->open_file(eka2l1::guest_path{u"C:\\System\\plpvar.ini"}, WRITE_MODE | BIN_MODE);
         if (!machine_id) {
             LOG_ERROR(SERVICE_ETEL, "Unable to write the PlpVariant machine ID file");
             return;
@@ -125,6 +125,14 @@ namespace eka2l1 {
         call_type_info_prop_->second = epoc::ETEL_CALL_INFO_CALL_TYPE_KEY;
 
         call_type_info_prop_->set_int(epoc::ETEL_CALL_INFO_PROP_CALL_NONE);
+
+        service::property *call_state_prop = kern->create<service::property>();
+        call_state_prop->define(service::property_type::int_data, 4);
+
+        call_state_prop->first = epoc::ETEL_CALL_INFO_PROP_UID;
+        call_state_prop->second = epoc::ETEL_CALL_INFO_CALL_STATE_KEY;
+
+        call_state_prop->set_int(epoc::ETEL_CALL_INFO_CALL_STATE_NONE);
 
         // PSVariables.h packet status accompanies the GSM network exposed by the host TSY.
         for (const auto key : {epoc::ETEL_GPRS_STATUS_UID, epoc::ETEL_WCDMA_STATUS_UID}) {
@@ -408,6 +416,11 @@ namespace eka2l1 {
         ctx->complete(epoc::error_none);
     }
 
+    void etel_session::set_extended_error_granularity(service::ipc_context *ctx) {
+        // Extended error codes are never produced, so the requested granularity has no effect.
+        ctx->complete(epoc::error_none);
+    }
+
     void etel_session::fetch(service::ipc_context *ctx) {
         if (server<etel_server>()->legacy_level() <= ETEL_LEGACY_LEVEL_TRANSITION) {
             switch (ctx->msg->function) {
@@ -449,6 +462,10 @@ namespace eka2l1 {
 
             case epoc::etel_old_is_supported_by_module:
                 is_supported_by_module(ctx);
+                break;
+
+            case epoc::etel_old_set_extend_error_granularity:
+                set_extended_error_granularity(ctx);
                 break;
 
             default:
@@ -500,6 +517,10 @@ namespace eka2l1 {
 
             case epoc::etel_query_tsy_functionality:
                 query_tsy_functionality(ctx);
+                break;
+
+            case epoc::etel_set_extended_error_granularity:
+                set_extended_error_granularity(ctx);
                 break;
 
             case epoc::etel_line_enumerate_call:

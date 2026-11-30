@@ -27,8 +27,13 @@
 #include <utils/consts.h>
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace eka2l1::kernel {
+    static bool is_fixed_process_data(kernel_system *kern, const address data_base) {
+        return !kern->is_eka1() && (kern->get_epoc_version() < epocver::epoc95) && (data_base >= mem::shared_data) && (data_base < mem::ram_code_addr);
+    }
+
     codeseg::codeseg(kernel_system *kern, const std::string &name, codeseg_create_info &info)
         : kernel_obj(kern, name, nullptr, kernel::access_type::global_access)
         , patched_(false)
@@ -76,27 +81,49 @@ namespace eka2l1::kernel {
             kern->destroy(code_chunk_shared);
         }
 
-        for (auto &dep: dependencies) {
-            dep.dep_->decrease_access_count();
-        }
+        clear_dependencies();
 
         return 0;
     }
 
-    bool codeseg::eligible_for_codeseg_reuse() {
-        mark = true;
-
-        memory_system *mem = kern->get_memory_system();
-        const auto data_size_align = common::align(data_size + bss_size, mem->get_page_size());
-
-        if ((data_size_align != 0) && !is_rom()) {
-            return false;
+    void codeseg::clear_dependencies() {
+        auto released = std::move(dependencies);
+        dependencies.clear();
+        for (auto &dep : released) {
+            dep.dep_->decrease_access_count();
         }
+    }
 
-        for (auto &dep : dependencies) {
-            if (!dep.dep_->mark && !dep.dep_->eligible_for_codeseg_reuse()) {
-                dep.dep_->mark = true;
+    int codeseg::decrease_access_count() {
+        // The loader owns pending segments until dependency resolution finishes.
+        if (loading_) {
+            --access_count;
+            return 0;
+        }
+        return kernel_obj::decrease_access_count();
+    }
+
+    // Shared code keeps the import addresses patched for the first process, so every
+    // codeseg it reaches must also be shared. The walk ignores mark, which attach() reuses.
+    bool codeseg::eligible_for_codeseg_reuse() {
+        memory_system *mem = kern->get_memory_system();
+
+        std::vector<codeseg *> pending{ this };
+        std::unordered_set<codeseg *> visited{ this };
+
+        while (!pending.empty()) {
+            codeseg *seg = pending.back();
+            pending.pop_back();
+
+            const auto data_size_align = common::align(seg->data_size + seg->bss_size, mem->get_page_size());
+            if ((data_size_align != 0) && !seg->is_rom()) {
                 return false;
+            }
+
+            for (auto &dep : seg->dependencies) {
+                if (visited.insert(dep.dep_).second) {
+                    pending.push_back(dep.dep_);
+                }
             }
         }
 
@@ -145,13 +172,9 @@ namespace eka2l1::kernel {
             case loader::relocation_type::inferred: {
                 const std::uint32_t val = *reinterpret_cast<std::uint32_t *>(&base_ptr[offset_to_relocate]);
 
-                if ((code_base <= val) && (val <= code_base + code_size)) {
-                    the_delta = code_delta;
-                } else if ((data_base <= val) && (val <= data_base + data_size + bss_size)) {
-                    the_delta = data_delta;
-                } else {
-                    LOG_ERROR(KERNEL, "Unable to infer the relocation type of offset 0x{:X}", val);
-                }
+                // Same rule as the Symbian loader: text only if inside [code_base, code_base + code_size),
+                // anything else is data. The data section often starts right at code_base + code_size.
+                the_delta = ((val - code_base) < code_size) ? code_delta : data_delta;
 
                 break;
             }
@@ -295,8 +318,17 @@ namespace eka2l1::kernel {
                     dt_chunk = kern->create<kernel::chunk>(mem, new_foe, "", 0, data_size_align, data_size_align,
                         prot_read_write, kernel::chunk_type::normal, acc, kernel::chunk_attrib::anonymous,
                         0x00, false, data_base, nullptr);
+                } else if (is_fixed_process_data(kern, data_base)) {
+                    // The moving model links the data of a fixed ROM process into the kernel section, mapped in every process.
+                    dt_chunk = kern->create<kernel::chunk>(mem, new_foe, "", 0, data_size_align, data_size_align,
+                        prot_read_write, kernel::chunk_type::normal, kernel::chunk_access::global, kernel::chunk_attrib::anonymous,
+                        0x00, false, data_base, nullptr);
                 } else {
                     dt_chunk = new_foe->get_rom_bss_chunk(data_base);
+                    if (!dt_chunk) {
+                        return false;
+                    }
+
                     add_offset = data_base - dt_chunk->base(new_foe).ptr_address();
 
                     if (!dt_chunk->commit(add_offset, data_size_align)) {
@@ -534,6 +566,14 @@ namespace eka2l1::kernel {
         }
     }
 
+    kernel::process *codeseg::fixed_data_owner() {
+        if (attaches.empty() || !is_rom() || !(data_size || bss_size) || !is_fixed_process_data(kern, data_base)) {
+            return nullptr;
+        }
+
+        return attaches.front()->attached_process;
+    }
+
     codeseg_state codeseg::state_with(kernel::process *foe) {
         auto attach_info = common::find_and_ret_if(attaches, [=](const std::unique_ptr<attached_info> &info) {
             return info->attached_process == foe;
@@ -652,7 +692,7 @@ namespace eka2l1::kernel {
     address codeseg::lookup(kernel::process *pr, const std::uint32_t ord) {
         const address lookup_res = lookup_no_relocate(ord);
 
-        if (code_addr != 0 || !lookup_res || patched_) {
+        if (code_addr != 0 || !lookup_res || ((ord <= absolute_exports_.size()) && absolute_exports_[ord - 1])) {
             return lookup_res;
         }
 
@@ -785,11 +825,16 @@ namespace eka2l1::kernel {
     }
 
     void codeseg::set_export(const std::uint32_t ordinal, eka2l1::ptr<void> address) {
-        if (export_table.size() < ordinal) {
+        if ((ordinal == 0) || (export_table.size() < ordinal)) {
             return;
         }
 
         export_table[ordinal - 1] = address.ptr_address();
+
+        if (absolute_exports_.size() < export_table.size()) {
+            absolute_exports_.resize(export_table.size(), false);
+        }
+        absolute_exports_[ordinal - 1] = true;
     }
 
     void codeseg::set_entry_point(eka2l1::ptr<void> address) {

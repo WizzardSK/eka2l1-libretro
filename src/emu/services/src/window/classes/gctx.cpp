@@ -52,6 +52,11 @@ namespace eka2l1::epoc {
         return server_bmp->bitmap_;
     }
 
+    static bool ui_target_has_alpha(const canvas_base *win) {
+        // ScreenPlay draws every window into the ARGB UI layer, whatever its display mode.
+        return epoc::is_display_mode_alpha(win->display_mode()) || win->scr->is_screenplay_architecture();
+    }
+
     void graphic_context::set_origin(service::ipc_context &context, ws_cmd &cmd) {
         origin = *reinterpret_cast<const eka2l1::vec2 *>(cmd.data_ptr);
         context.complete(epoc::error_none);
@@ -61,6 +66,7 @@ namespace eka2l1::epoc {
         switch (cmd.opcode_) {
         case gdi_store_command_draw_rect:
         case gdi_store_command_xor_rect:
+        case gdi_store_command_blend_rect:
             cmd.get_data_struct<gdi_store_command_draw_rect_data>().rect_.top += origin;
             break;
         case gdi_store_command_draw_line: {
@@ -88,6 +94,11 @@ namespace eka2l1::epoc {
     }
 
     void graphic_context::add_draw_command(gdi_store_command &cmd) {
+        // EDrawModePEN blends a translucent colour over the target (CDrawBitmap::WriteRgbMulti).
+        if ((cmd.opcode_ == gdi_store_command_draw_rect) && (drawing_mode == draw_mode::pen)
+            && (cmd.get_data_struct<gdi_store_command_draw_rect_data>().color_.w < 255)) {
+            cmd.opcode_ = gdi_store_command_blend_rect;
+        }
         apply_origin(cmd);
         attached_window->add_draw_command(cmd);
     }
@@ -203,7 +214,7 @@ namespace eka2l1::epoc {
             return false;
 
         case brush_style::solid:
-            if (epoc::is_display_mode_alpha(attached_window->display_mode())) {
+            if (ui_target_has_alpha(attached_window)) {
                 if (color_result.w == 0) {
                     // Nothing, dont draw
                     return false;
@@ -255,21 +266,22 @@ namespace eka2l1::epoc {
         if (!get_brush_color(color)) {
             return false;
         }
-        cmd.opcode_ = gdi_store_command_draw_rect;
-        if (drawing_mode == draw_mode::invert_screen) {
-            color = { 255, 255, 255, 255 };
-            cmd.opcode_ = gdi_store_command_xor_rect;
-        } else if (drawing_mode == draw_mode::exclusive_or) {
-            // Blending implements bitwise XOR exactly only for all-zero/all-one colour channels.
-            const auto binary = [](int channel) { return channel == 0 || channel == 255; };
-            if (binary(color.x) && binary(color.y) && binary(color.z)) {
-                cmd.opcode_ = gdi_store_command_xor_rect;
-            }
-        }
+        cmd.opcode_ = resolve_xor_color(color) ? gdi_store_command_xor_rect : gdi_store_command_draw_rect;
         auto &data = cmd.get_data_struct<gdi_store_command_draw_rect_data>();
         data.rect_ = area;
         data.color_ = color;
         return true;
+    }
+
+    bool graphic_context::resolve_xor_color(eka2l1::vec4 &color) const {
+        if (drawing_mode == draw_mode::invert_screen) {
+            color = { 255, 255, 255, 255 };
+            return true;
+        }
+
+        // Blending implements bitwise XOR exactly only for all-zero/all-one colour channels.
+        const auto binary = [](int channel) { return channel == 0 || channel == 255; };
+        return (drawing_mode == draw_mode::exclusive_or) && binary(color.x) && binary(color.y) && binary(color.z);
     }
 
     void graphic_context::set_brush_pattern(fbsbitmap *bitmap) {
@@ -607,7 +619,8 @@ namespace eka2l1::epoc {
         context.complete(epoc::error_none);
     }
 
-    void graphic_context::fill_polygon_impl(const eka2l1::point *points, const std::size_t count, const bool winding, const eka2l1::vec4 &color) {
+    void graphic_context::fill_polygon_impl(const eka2l1::point *points, const std::size_t count, const bool winding, const eka2l1::vec4 &color,
+        span_map *spans) {
         if (count < 3) {
             return;
         }
@@ -673,7 +686,13 @@ namespace eka2l1::epoc {
                 const int x_start = static_cast<int>(std::lround(crossings[i].x));
                 const int x_end = static_cast<int>(std::lround(crossings[i + 1].x));
 
-                if (x_end > x_start) {
+                if (x_end <= x_start) {
+                    continue;
+                }
+
+                if (spans) {
+                    (*spans)[y].emplace_back(x_start, x_end);
+                } else {
                     rect_data.rect_ = eka2l1::rect({ x_start, y }, { x_end - x_start, 1 });
                     add_draw_command(gdi_cmd);
                 }
@@ -706,8 +725,10 @@ namespace eka2l1::epoc {
             return;
         }
 
-        // The line primitive is one pixel wide, so thick segments are filled as quads.
+        // The line primitive is one pixel wide, so thick segments are filled as quads. Their spans are
+        // merged first so a translucent pen covers each pixel once, even where segments overlap.
         const float half = static_cast<float>(width) / 2.0f;
+        span_map spans;
 
         for (std::size_t i = 0; i + 1 < count; i++) {
             const float dx = static_cast<float>(points[i + 1].x - points[i].x);
@@ -730,7 +751,31 @@ namespace eka2l1::epoc {
                 { static_cast<int>(std::lround(points[i].x - ex - nx)), static_cast<int>(std::lround(points[i].y - ey - ny)) }
             };
 
-            fill_polygon_impl(quad, 4, true, color);
+            fill_polygon_impl(quad, 4, true, color, &spans);
+        }
+
+        epoc::gdi_store_command gdi_cmd;
+        epoc::gdi_store_command_draw_rect_data &rect_data = gdi_cmd.get_data_struct<epoc::gdi_store_command_draw_rect_data>();
+        gdi_cmd.opcode_ = epoc::gdi_store_command_draw_rect;
+        rect_data.color_ = color;
+
+        for (auto &[y, row] : spans) {
+            std::sort(row.begin(), row.end());
+
+            std::pair<int, int> current = row[0];
+            for (std::size_t i = 1; i <= row.size(); i++) {
+                if ((i < row.size()) && (row[i].first <= current.second)) {
+                    current.second = std::max(current.second, row[i].second);
+                    continue;
+                }
+
+                rect_data.rect_ = eka2l1::rect({ current.first, y }, { current.second - current.first, 1 });
+                add_draw_command(gdi_cmd);
+
+                if (i < row.size()) {
+                    current = row[i];
+                }
+            }
         }
     }
 
@@ -995,8 +1040,42 @@ namespace eka2l1::epoc {
         drivers::pen_style pen_style;
         eka2l1::vec4 pen_color;
         epoc::gdi_store_command gdi_cmd;
+        eka2l1::rect fill_area = area;
 
-        if (get_pen_color_and_style(pen_color, pen_style)) {
+        const bool has_pen = get_pen_color_and_style(pen_color, pen_style);
+        eka2l1::vec4 xor_color = pen_color;
+
+        // Wider pens draw their outline in EDrawModePEN on Symbian too.
+        const bool xor_outline = has_pen && (pen_style == drivers::pen_style_solid) && (pen_size == eka2l1::vec2(1, 1))
+            && resolve_xor_color(xor_color);
+
+        if (xor_outline) {
+            // CFbsBitGc::DrawRect: one-pixel edges inside the rectangle that never overlap, so a second XOR erases them.
+            const eka2l1::vec2 &tl = area.top;
+            const int width = area.size.x;
+            const int height = area.size.y;
+            const eka2l1::rect edges[4] = {
+                eka2l1::rect(tl, { width, 1 }),
+                (height > 2 && width > 1) ? eka2l1::rect({ tl.x + width - 1, tl.y + 1 }, { 1, height - 2 }) : eka2l1::rect(),
+                (height > 1) ? eka2l1::rect({ tl.x, tl.y + height - 1 }, { width, 1 }) : eka2l1::rect(),
+                (height > 2) ? eka2l1::rect({ tl.x, tl.y + 1 }, { 1, height - 2 }) : eka2l1::rect()
+            };
+
+            for (const eka2l1::rect &edge : edges) {
+                if (edge.empty()) {
+                    continue;
+                }
+
+                epoc::gdi_store_command edge_cmd;
+                edge_cmd.opcode_ = epoc::gdi_store_command_xor_rect;
+                auto &edge_data = edge_cmd.get_data_struct<epoc::gdi_store_command_draw_rect_data>();
+                edge_data.rect_ = edge;
+                edge_data.color_ = xor_color;
+                add_draw_command(edge_cmd);
+            }
+
+            fill_area = (width < 3 || height < 3) ? eka2l1::rect() : eka2l1::rect({ tl.x + 1, tl.y + 1 }, { width - 2, height - 2 });
+        } else if (has_pen) {
             eka2l1::vec2 point_list[5] =  {
                 area.top,
                 area.top + eka2l1::vec2(area.size.x, 0),
@@ -1018,7 +1097,7 @@ namespace eka2l1::epoc {
             add_draw_command(gdi_cmd);
         }
 
-        if (make_brush_fill_command(area, gdi_cmd)) {
+        if (make_brush_fill_command(fill_area, gdi_cmd)) {
             add_draw_command(gdi_cmd);
         }
 
@@ -1040,7 +1119,7 @@ namespace eka2l1::epoc {
         rect_draw_data.color_ = common::rgba_to_vec(brush_color);
         gdi_cmd.opcode_ = epoc::gdi_store_command_draw_rect;
 
-        if (!epoc::is_display_mode_alpha(attached_window->display_mode())) {
+        if (!ui_target_has_alpha(attached_window)) {
             rect_draw_data.color_.w = 255;
         }
 
@@ -1068,7 +1147,7 @@ namespace eka2l1::epoc {
         rect_draw_data.color_ = common::rgba_to_vec(brush_color);
         gdi_cmd.opcode_ = epoc::gdi_store_command_draw_rect;
 
-        if (!epoc::is_display_mode_alpha(attached_window->display_mode())) {
+        if (!ui_target_has_alpha(attached_window)) {
             rect_draw_data.color_.w = 255;
         }
         

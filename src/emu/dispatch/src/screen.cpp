@@ -71,11 +71,8 @@ namespace eka2l1::dispatch {
         delete info;
     }
 
-    void screen_post_transferer::wait_vsync(epoc::screen *scr, epoc::notify_info &info) {
-        std::uint64_t next_sync = 0;
-        scr->vsync(timing_, next_sync);
-
-        if (next_sync == 0) {
+    void screen_post_transferer::wait_vsync(std::uint64_t delay_us, epoc::notify_info &info) {
+        if (delay_us == 0) {
             info.complete(epoc::error_none);
             return;
         }
@@ -86,7 +83,7 @@ namespace eka2l1::dispatch {
         *info_copy = info;
 
         vsync_notifies_.push_back(info_copy);
-        timing_->schedule_event(static_cast<std::int64_t>(next_sync), vsync_notify_event_,
+        timing_->schedule_event(static_cast<std::int64_t>(delay_us), vsync_notify_event_,
             reinterpret_cast<std::uint64_t>(info_copy));
     }
 
@@ -97,9 +94,13 @@ namespace eka2l1::dispatch {
         });
 
         if (ite != vsync_notifies_.end()) {
-            timing_->unschedule_event(vsync_notify_event_, reinterpret_cast<std::uint64_t>(*ite));
-            (*ite)->complete(epoc::error_cancel);
-
+            auto *pending = *ite;
+            const bool removed = timing_->unschedule_event(vsync_notify_event_, reinterpret_cast<std::uint64_t>(pending));
+            pending->complete(epoc::error_cancel);
+            // A dispatched callback owns the allocation once its timer has left the queue.
+            if (removed) {
+                delete pending;
+            }
             vsync_notifies_.erase(ite);
         }
     }
@@ -210,27 +211,35 @@ namespace eka2l1::dispatch {
         return info.transfer_texture_;
     }
 
-    BRIDGE_FUNC_DISPATCHER(void, update_screen, const std::uint32_t screen_number, const std::uint32_t num_rects, const eka2l1::rect *rect_list) {
+    static void update_screen_from_source(system *sys, const std::uint32_t screen_number,
+        const std::uint32_t num_rects, const eka2l1::rect *rect_list, epoc::framebuffer_update_source source) {
         dispatch::dispatcher *dispatcher = sys->get_dispatcher();
 
         epoc::screen *scr = dispatcher->winserv_->get_screens();
 
         while (scr != nullptr) {
             if (scr->number == static_cast<int>(screen_number)) {
-                std::uint64_t next_vsync_us = 0;
-                scr->vsync(sys->get_ntimer(), next_vsync_us);
+                const auto next_vsync_us = scr->vsync_delay_us();
                 if (next_vsync_us) {
                     sys->get_kernel_system()->crr_thread()->sleep(static_cast<std::uint32_t>(next_vsync_us));
                 }
-                if (scr->direct_framebuffer_mapped) {
-                    scr->update_direct_framebuffer();
-                }
+                scr->update_direct_framebuffer(source);
                 scr->present_framebuffer(sys->get_graphics_driver(), sys->get_kernel_system(), rect_list, num_rects);
                 break;
             }
 
             scr = scr->next;
         }
+    }
+
+    BRIDGE_FUNC_DISPATCHER(void, update_screen, const std::uint32_t screen_number,
+        const std::uint32_t num_rects, const eka2l1::rect *rect_list) {
+        update_screen_from_source(sys, screen_number, num_rects, rect_list, epoc::framebuffer_update_source::draw_device);
+    }
+
+    BRIDGE_FUNC_LIBRARY(void, update_raw_screen, const std::uint32_t screen_number,
+        const std::uint32_t num_rects, const eka2l1::rect *rect_list) {
+        update_screen_from_source(sys, screen_number, num_rects, rect_list, epoc::framebuffer_update_source::raw);
     }
 
     BRIDGE_FUNC_DISPATCHER(std::int32_t, get_screen_buffer_byte_width, const std::uint32_t screen_number,
@@ -261,7 +270,7 @@ namespace eka2l1::dispatch {
             if (scr->number == screen_index) {
                 epoc::notify_info info{ sts, kern->crr_thread() };
 
-                transferer.wait_vsync(scr, info);
+                transferer.wait_vsync(scr->vsync_delay_us(), info);
                 break;
             }
 
@@ -306,12 +315,14 @@ namespace eka2l1::dispatch {
                 builder.set_texture_filter(temp, true, filter);
                 builder.set_texture_filter(temp, false, filter);
 
-                eka2l1::rect scaled_twice_rect = info->scale_to_rect;
+                eka2l1::rect scaled_twice_rect = post_info_copy.scale_to_rect;
+                // The scale rectangle is relative to the displayed rectangle.
+                scaled_twice_rect.top += post_info_copy.displayed_rect.top;
                 scaled_twice_rect.scale(scr->display_scale_factor);
 
                 builder.bind_bitmap(scr->screen_texture);
                 builder.set_feature(drivers::graphics_feature::clipping, false);
-                builder.draw_bitmap(temp, 0, scaled_twice_rect, info->input_crop, eka2l1::vec2(0, 0), 0, 0);
+                builder.draw_bitmap(temp, 0, scaled_twice_rect, post_info_copy.input_crop, eka2l1::vec2(0, 0), 0, 0);
                 builder.bind_bitmap(0);
 
                 drivers::command_list retrieved = builder.retrieve_command_list();

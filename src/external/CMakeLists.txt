@@ -1,11 +1,11 @@
 include(ExternalProject)
 include(CheckSymbolExists)
 
-# Several of the vendored projects still declare a cmake_minimum_required below
-# 3.5, which CMake 4 refuses outright. They are not ours to change -- two of them
-# are submodules of dynarmic -- so the floor is relaxed for this subtree only,
-# rather than making every caller pass the flag.
-set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+# Several vendored projects still declare a cmake_minimum_required below 3.10,
+# which CMake 4 refuses (< 3.5) or warns about as deprecated. They are not ours
+# to change -- some are submodules of dynarmic -- so the floor is raised for this
+# subtree only, rather than making every caller pass the flag.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 
 # libarchive is the one archive reader in this tree: device dumps packed as .7z, N-Gage game cards as
 # .zip / .7z / .rar. It is here rather than a bare 7z decoder so that another container is a matter of
@@ -142,6 +142,10 @@ target_include_directories(pugixml PUBLIC pugixml/src)
 
 # fmt
 add_subdirectory(fmt)
+if (ANDROID)
+    # fmt 11.2 uses malloc/free in a public header without including <stdlib.h>.
+    target_compile_options(fmt PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include stdlib.h>")
+endif()
 add_library(fmt::fmt ALIAS fmt)
 set (fmt_DIR fmt)
 
@@ -216,6 +220,10 @@ if (NOT ARCHITECTURE_ARM32 AND (NOT EKA2L1_IOS OR EKA2L1_IOS_DYNARMIC))
     # (simulator default, sideload-only device builds); App Store / TestFlight
     # builds omit it entirely.
     add_subdirectory(dynarmic)
+    if (ANDROID)
+        # Dynarmic's bundled Boost still inherits from std::unary_function.
+        target_compile_definitions(dynarmic PRIVATE _LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION=1)
+    endif()
 endif()
 
 # lunasvg 3.5.0 (upstream submodule) bundles the plutovg rasterizer. Turn off
@@ -261,6 +269,43 @@ target_compile_definitions(microprofile PUBLIC MICROPROFILE_ENABLED=0 MICROPROFI
 add_library(xxHash STATIC xxHash/xxhash.c)
 target_include_directories(xxHash PUBLIC xxHash)
 
+## opencore-amr: backs FFmpeg's libopencore_amrnb encoder.
+set(OPENCORE_AMRNB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/opencore-amr/opencore/codecs_v2/audio/gsm_amr/amr_nb")
+file(GLOB OPENCORE_AMRNB_SOURCES
+    "${OPENCORE_AMRNB_DIR}/dec/src/*.cpp" "${OPENCORE_AMRNB_DIR}/enc/src/*.cpp" "${OPENCORE_AMRNB_DIR}/common/src/*.cpp")
+# Same exclusions as upstream amrnb/Makefile.am: wrappers we do not use and duplicates of encoder files.
+list(REMOVE_ITEM OPENCORE_AMRNB_SOURCES
+    "${OPENCORE_AMRNB_DIR}/dec/src/decoder_gsm_amr.cpp"
+    "${OPENCORE_AMRNB_DIR}/dec/src/pvgsmamrdecoder.cpp"
+    "${OPENCORE_AMRNB_DIR}/enc/src/gsmamr_encoder_wrapper.cpp"
+    "${OPENCORE_AMRNB_DIR}/common/src/bits2prm.cpp"
+    "${OPENCORE_AMRNB_DIR}/common/src/copy.cpp"
+    "${OPENCORE_AMRNB_DIR}/common/src/div_32.cpp"
+    "${OPENCORE_AMRNB_DIR}/common/src/l_abs.cpp"
+    "${OPENCORE_AMRNB_DIR}/common/src/r_fft.cpp"
+    "${OPENCORE_AMRNB_DIR}/common/src/vad1.cpp"
+    "${OPENCORE_AMRNB_DIR}/common/src/vad2.cpp")
+list(APPEND OPENCORE_AMRNB_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/opencore-amr/amrnb/wrapper.cpp")
+
+add_library(opencore-amrnb STATIC ${OPENCORE_AMRNB_SOURCES})
+# Compiled as C like upstream's --enable-compile-c, so FFmpeg's configure links it without a C++ runtime.
+set_source_files_properties(${OPENCORE_AMRNB_SOURCES} PROPERTIES LANGUAGE C)
+set_property(TARGET opencore-amrnb PROPERTY C_STANDARD 99)
+target_include_directories(opencore-amrnb
+    PUBLIC opencore-amr/amrnb
+    PRIVATE opencore-amr/oscl
+        "${OPENCORE_AMRNB_DIR}/common/include"
+        "${OPENCORE_AMRNB_DIR}/dec/include"
+        "${OPENCORE_AMRNB_DIR}/dec/src"
+        "${OPENCORE_AMRNB_DIR}/enc/src"
+        opencore-amr/opencore/codecs_v2/audio/gsm_amr/common/dec/include)
+if (MSVC)
+    target_compile_options(opencore-amrnb PRIVATE /TC /W0)
+else()
+    # The fixed-point codec shifts negative values by design; keep UBSan reports to code we maintain.
+    target_compile_options(opencore-amrnb PRIVATE -x c -w -fno-sanitize=undefined)
+endif()
+
 if (BUILD_TOOLS)
     find_package(LibClang QUIET)
 
@@ -288,9 +333,10 @@ target_link_libraries(Vulkan INTERFACE ${Vulkan_LIBRARIES})
 # Cubeb
 option (BUILD_TOOLS "Build tools" OFF)
 option (BUILD_TESTS "Build cubeb tests" OFF)
-
-# Forcefully disable AAudio (we build with API target 21 minimum)
-set (USE_AAUDIO FALSE CACHE INTERNAL "" FORCE)
+# Keep the resampler in the binary instead of linking a system speexdsp if one is found
+option (BUNDLE_SPEEX "Bundle the speex library" ON)
+# Sanitizers come from the global compiler flags, not cubeb's sanitizers-cmake
+option (USE_SANITIZERS "Use sanitizers" OFF)
 
 if (NOT EKA2L1_IOS)
     # iOS uses a native AURemoteIO audio_driver (see
@@ -387,8 +433,20 @@ option(LIBUV_BUILD_BENCH "Build bench for libuv" OFF)
 option(BUILD_UVW_LIBS "Build UVW libraries" ON)
 option(FETCH_LIBUV "Fetch the libuv repo using CMake FetchContent facility" ON)
 set (BUILD_TESTING OFF CACHE INTERNAL "Enable testing with ctest." FORCE)
+# uvw would otherwise add -stdlib=libc++ as a PUBLIC compile option wherever libc++ is
+# installed, regardless of the standard library the rest of the build links against.
+set(USE_LIBCPP OFF CACHE BOOL "" FORCE)
 
 add_subdirectory(uvw)
+if (ANDROID)
+    foreach (uv_target uv uv_a)
+        if (TARGET ${uv_target})
+            # Both libuv and its callers must select the same uv_barrier_t layout.
+            target_compile_options(${uv_target} PUBLIC
+                "SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/compat/libuv-android.h\"")
+        endif()
+    endforeach()
+endif()
 add_subdirectory(uvlooper)
 
 # UPNP

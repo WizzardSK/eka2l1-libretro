@@ -41,6 +41,7 @@ if (EKA2L1_HAVE_FFMPEG)
             include/drivers/audio/backend/ffmpeg/dsp_ffmpeg.h
             include/drivers/audio/backend/ffmpeg/player_ffmpeg.h
             include/drivers/video/backend/ffmpeg/video_player_ffmpeg.h
+            src/audio/backend/ffmpeg/clip_writer_ffmpeg.cpp
             src/audio/backend/ffmpeg/dsp_ffmpeg.cpp
             src/audio/backend/ffmpeg/player_ffmpeg.cpp
             src/video/backend/ffmpeg/video_player_ffmpeg.cpp)
@@ -78,6 +79,7 @@ add_library(drivers
         include/drivers/itc.h
         include/drivers/driver.h
         include/drivers/audio/audio.h
+        include/drivers/audio/clip_writer.h
         include/drivers/audio/dsp.h
         include/drivers/audio/player.h
         include/drivers/audio/stream.h
@@ -97,6 +99,7 @@ add_library(drivers
         include/drivers/graphics/input_desc.h
         include/drivers/graphics/shader.h
         include/drivers/graphics/texture.h
+        include/drivers/graphics/texture_upload.h
         include/drivers/graphics/backend/graphics_driver_shared.h
         include/drivers/input/emu_controller.h
         include/drivers/location/location.h
@@ -105,6 +108,7 @@ add_library(drivers
         src/driver.cpp
         src/itc.cpp
         src/audio/audio.cpp
+        src/audio/clip_writer.cpp
         src/audio/dsp.cpp
         src/audio/player.cpp
         src/audio/stream.cpp
@@ -166,6 +170,7 @@ elseif (EKA2L1_IOS)
         src/location/backend/ios/location_ios.mm
         src/sensor/backend/ios/sensor_ios.h
         include/drivers/sensor/backend/ios/controller_motion.h
+        include/drivers/sensor/backend/ios/motion_override.h
         src/sensor/backend/ios/sensor_ios.mm)
 else()
     target_sources(drivers PRIVATE

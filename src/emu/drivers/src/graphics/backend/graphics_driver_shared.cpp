@@ -28,6 +28,7 @@
 #include <drivers/graphics/backend/graphics_driver_shared.h>
 #include <drivers/graphics/buffer.h>
 #include <drivers/graphics/shader.h>
+#include <drivers/graphics/texture_upload.h>
 
 #if !EKA2L1_PLATFORM(IOS)
 #include <glad/glad.h>
@@ -141,17 +142,19 @@ namespace eka2l1::drivers {
         return texture;
     }
 
+    // 16-bit depth configs stay backed by 24-bit depth, as every surface was before they were exposed:
+    // games separate depths one GLfixed step apart (e.g. sky just in front of the clear depth), which D16 rounds together.
     static texture_ptr instantiate_bitmap_depth_stencil_texture(graphics_driver *driver, const eka2l1::vec2 &size) {
         auto ds_tex = make_texture(driver);
-        ds_tex->create(driver, 2, 0, eka2l1::vec3(size.x, size.y, 0),
-            texture_format::depth24_stencil8, texture_format::depth_stencil, texture_data_type::uint_24_8,
-            nullptr, 0);
+        ds_tex->create(driver, 2, 0, eka2l1::vec3(size.x, size.y, 0), texture_format::depth24_stencil8,
+            texture_format::depth_stencil, texture_data_type::uint_24_8, nullptr, 0);
 
         return ds_tex;
     }
 
-    bitmap::bitmap(graphics_driver *driver, const eka2l1::vec2 &size, const int initial_bpp)
-        : bpp(initial_bpp) {
+    bitmap::bitmap(graphics_driver *driver, const eka2l1::vec2 &size, const int initial_bpp, const std::uint32_t initial_depth_bits)
+        : bpp(initial_bpp)
+        , depth_bits(initial_depth_bits) {
         // Make color buffer for our bitmap!
         tex = std::move(instantiate_suit_color_bitmap_texture(driver, size, bpp));
     }
@@ -168,7 +171,7 @@ namespace eka2l1::drivers {
 
         if (fb) {
             auto new_fb = make_framebuffer(driver, { tex_to_replace.get() }, { 0 }, ds_tex_to_replace.get(), 0,
-                ds_tex_to_replace.get(), 0);
+                depth_bits == 16 ? nullptr : ds_tex_to_replace.get(), 0);
 
             fb->bind(driver, framebuffer_bind_read);
             new_fb->bind(driver, framebuffer_bind_draw);
@@ -195,7 +198,7 @@ namespace eka2l1::drivers {
 
     void bitmap::init_fb(graphics_driver *driver) {
         ds_tex = std::move(instantiate_bitmap_depth_stencil_texture(driver, tex->get_size()));
-        fb = make_framebuffer(driver, { tex.get() }, { 0 }, ds_tex.get(), 0, ds_tex.get(), 0);
+        fb = make_framebuffer(driver, { tex.get() }, { 0 }, ds_tex.get(), 0, depth_bits == 16 ? nullptr : ds_tex.get(), 0);
     }
 
     shared_graphics_driver::shared_graphics_driver(const graphic_api gr_api)
@@ -326,9 +329,24 @@ namespace eka2l1::drivers {
             bmp->tex->update_data(this, 0, eka2l1::vec3(offset.x, offset.y, 0), eka2l1::vec3(dim.x, dim.y, 0), 0,
                 texture_format::rgba, texture_data_type::ubyte, expanded_rgba.data(), 0, 4);
         } else
+#else
+        // Repack 0x0RGB to RGBA4444 because some drivers ignore RGBA4 channel swizzles.
+        if ((bmp->bpp == 12) && data && (dim.x > 0) && (dim.y > 0)) {
+            std::vector<std::uint16_t> repacked;
+            if (!rgb444_to_rgba4444(repacked, data, size, dim.x, dim.y, pixels_per_line)) {
+                LOG_ERROR(DRIVER_GRAPHICS, "Invalid RGB444 bitmap upload");
+                return;
+            }
+            const std::size_t dst_pixels_per_line = repacked.size() / dim.y;
+            bmp->tex->update_data(this, 0, eka2l1::vec3(offset.x, offset.y, 0), eka2l1::vec3(dim.x, dim.y, 0), dst_pixels_per_line,
+                data_format, data_type, repacked.data(), repacked.size() * sizeof(std::uint16_t), 4);
+            bmp->tex->set_channel_swizzle({ channel_swizzle::red, channel_swizzle::green,
+                channel_swizzle::blue, channel_swizzle::alpha });
+            return;
+        }
 #endif
         bmp->tex->update_data(this, 0, eka2l1::vec3(offset.x, offset.y, 0), eka2l1::vec3(dim.x, dim.y, 0), pixels_per_line,
-            data_format, data_type, data, 0, 4);
+            data_format, data_type, data, size, 4);
 
         if (bmp->bpp == 12) {
             bmp->tex->set_channel_swizzle({ channel_swizzle::green, channel_swizzle::blue,
@@ -433,10 +451,10 @@ namespace eka2l1::drivers {
         auto slot_free = std::find(bmp_textures.begin(), bmp_textures.end(), nullptr);
 
         if (slot_free != bmp_textures.end()) {
-            *slot_free = std::make_unique<bitmap>(this, size, static_cast<int>(bpp));
+            *slot_free = std::make_unique<bitmap>(this, size, static_cast<int>(bpp), static_cast<std::uint32_t>(cmd.data_[3]));
             *result = std::distance(bmp_textures.begin(), slot_free) + 1;
         } else {
-            bmp_textures.push_back(std::make_unique<bitmap>(this, size, static_cast<int>(bpp)));
+            bmp_textures.push_back(std::make_unique<bitmap>(this, size, static_cast<int>(bpp), static_cast<std::uint32_t>(cmd.data_[3])));
             *result = bmp_textures.size();
         }
 

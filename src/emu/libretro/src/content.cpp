@@ -76,7 +76,7 @@ namespace eka2l1::libretro {
                 }
             } else {
                 std::vector<common::archive_entry_info> entries;
-                if (!common::list_archive(path, entries)) {
+                if (!common::list_archive(eka2l1::host_path{ path }, entries)) {
                     return {};
                 }
                 for (const auto &entry : entries) {
@@ -212,8 +212,8 @@ namespace eka2l1::libretro {
 
         device_manager *dvcmngr = symsys->get_device_manager();
 
-        const std::string root_z = eka2l1::add_path(conf.storage, "drives/z/");
-        const std::string roms = eka2l1::add_path(conf.storage, "roms/");
+        const eka2l1::host_path root_z = eka2l1::add_path(conf.storage, "drives/z/");
+        const eka2l1::host_path roms = eka2l1::add_path(conf.storage, "roms/");
 
         eka2l1::common::create_directories(roms);
 
@@ -222,11 +222,11 @@ namespace eka2l1::libretro {
         if (!vpl_path.empty()) {
             LOG_INFO(FRONTEND_CMDLINE, "Installing device from {}", vpl_path);
             // Drives shared between devices, as the Qt frontend's default
-            result = eka2l1::install_firmware(dvcmngr, vpl_path, conf.storage, roms, false,
+            result = eka2l1::install_firmware(dvcmngr, eka2l1::host_path{ vpl_path }, conf.storage, roms, false,
                 [](const std::vector<std::string> &variants) -> int { return 0; }, nullptr, nullptr);
         } else {
             LOG_INFO(FRONTEND_CMDLINE, "Installing device from {}", rom_path);
-            result = eka2l1::loader::install_rom_with_optional_rpkg(dvcmngr, rom_path, rpkg_path, roms, root_z, false, nullptr, nullptr);
+            result = eka2l1::loader::install_rom_with_optional_rpkg(dvcmngr, eka2l1::host_path{ rom_path }, eka2l1::host_path{ rpkg_path }, roms, root_z, false, nullptr, nullptr);
         }
 
         if (result != device_installation_none) {
@@ -359,7 +359,7 @@ namespace eka2l1::libretro {
         std::string source = path;
         if (is_uri(path)) {
             const std::string imports = eka2l1::add_path(data_root_, "libretro-import/");
-            eka2l1::common::create_directories(imports);
+            eka2l1::common::create_directories(eka2l1::host_path{ imports });
             std::string name = eka2l1::filename(path);
             if (name.empty())
                 name = "package" + lowercase_extension(path);
@@ -371,7 +371,7 @@ namespace eka2l1::libretro {
             }
         }
 
-        const bool installed = symsys->install_package(common::utf8_to_ucs2(source), install_drive) == 0;
+        const bool installed = symsys->install_package(eka2l1::host_path{ source }, install_drive) == 0;
         if (source != path) {
             std::error_code ec;
             fs::remove(source, ec);
@@ -415,7 +415,7 @@ namespace eka2l1::libretro {
         }
 
         LOG_INFO(FRONTEND_CMDLINE, "Copying the game card {} onto drive E", path);
-        const ngage_game_card_install_error err = symsys->install_ngage_game_card(path, [](std::string name) {
+        const ngage_game_card_install_error err = symsys->install_ngage_game_card(eka2l1::host_path{ path }, [](std::string name) {
             LOG_INFO(FRONTEND_CMDLINE, "Game card: {}", name);
         });
         if (err != ngage_game_card_install_success) {
@@ -425,15 +425,15 @@ namespace eka2l1::libretro {
 
         // The folder that runs is the one left with its registration (.aif);
         // the application's UID is the third UID of its image's header
-        const std::string drive_e = eka2l1::add_path(conf.storage, "/drives/e/");
+        const eka2l1::host_path drive_e = eka2l1::add_path(conf.storage, "/drives/e/");
         // (and one with an application UID: a stub such as Tony Hawk's "tony"
         // has an .aif and an .app that names none)
         std::string folder;
         std::uint32_t uids[3] = {};
         for (const std::string &candidate : folders) {
-            const std::string aif = common::resolve_case_insensitive_path(drive_e, "system/apps/" + candidate + "/" + candidate + ".aif");
-            const std::string app = common::resolve_case_insensitive_path(drive_e, "system/apps/" + candidate + "/" + candidate + ".app");
-            std::ifstream image(app, std::ios::binary);
+            const eka2l1::host_path aif = common::resolve_case_insensitive_path(drive_e, eka2l1::guest_path::from_utf8("system/apps/" + candidate + "/" + candidate + ".aif"));
+            const eka2l1::host_path app = common::resolve_case_insensitive_path(drive_e, eka2l1::guest_path::from_utf8("system/apps/" + candidate + "/" + candidate + ".app"));
+            std::ifstream image(app.utf8(), std::ios::binary);
             std::uint32_t read_uids[3] = {};
             if (common::exists(aif) && image.read(reinterpret_cast<char *>(read_uids), sizeof(read_uids)) && (read_uids[2] != 0)) {
                 folder = candidate;

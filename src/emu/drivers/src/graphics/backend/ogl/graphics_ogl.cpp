@@ -22,6 +22,8 @@
 #include <common/platform.h>
 #include <common/path.h>
 #include <common/rgb.h>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -93,12 +95,18 @@ namespace eka2l1::drivers {
         glad_set_post_callback(gl_post_callback_for_error);
     }
 
+    static bool force_bgra_conversion_requested() {
+        const char *value = std::getenv("EKA2L1_FORCE_BGRA_CONVERSION");
+        return value && std::strcmp(value, "1") == 0;
+    }
+
     ogl_graphics_driver::ogl_graphics_driver(const window_system_info &info)
         : shared_graphics_driver(graphic_api::opengl)
         , should_stop(false)
         , surface_update_needed(false)
         , new_surface(nullptr)
         , is_gles(false)
+        , force_bgra_conversion_(force_bgra_conversion_requested())
         , support_line_width_(true)
         , point_size(1.0)
         , line_style(pen_style_none)
@@ -121,6 +129,19 @@ namespace eka2l1::drivers {
         context_->set_swap_interval(1);
 
         is_gles = (context_->gl_mode() == graphics::gl_context::mode::opengl_es);
+#ifdef GL_POINT_SIZE_RANGE
+        if (!is_gles) {
+            glGetFloatv(GL_POINT_SIZE_RANGE, point_size_range_);
+        } else
+#endif
+        {
+            glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, point_size_range_);
+        }
+#ifdef GL_PROGRAM_POINT_SIZE
+        if (!is_gles) {
+            glEnable(GL_PROGRAM_POINT_SIZE);
+        }
+#endif
 
         {
             GLint max_tex = 0;
@@ -197,6 +218,9 @@ namespace eka2l1::drivers {
         }
 
         std::string feature = "";
+        if (convert_bgra_uploads()) {
+            feature += "BGRAConvert;";
+        }
 
         if (feature_flags_ & OGL_FEATURE_SUPPORT_ETC2) {
             feature += "ETC2Dec;";
@@ -261,6 +285,10 @@ namespace eka2l1::drivers {
         }
 
         switch (query) {
+        case graphics_driver_extension_query_point_size_range:
+            std::copy(point_size_range_, point_size_range_ + 2, reinterpret_cast<float*>(data_ptr));
+            break;
+
         case graphics_driver_extension_query_max_texture_max_anisotrophy:
             if ((feature_flags_ & OGL_FEATURE_SUPPORT_ANISOTROPHY) == 0) {
                 return false;
@@ -287,15 +315,15 @@ namespace eka2l1::drivers {
     static constexpr const char *pen_f_path = "resources//pen.frag";
 
     void ogl_graphics_driver::do_init() {
-        auto sprite_norm_vertex_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(sprite_norm_v_path), shader_module_type::vertex);
-        auto brush_vertex_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(brush_v_path), shader_module_type::vertex);
-        auto pen_vertex_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(pen_v_path), shader_module_type::vertex);
+        auto sprite_norm_vertex_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(eka2l1::host_path{sprite_norm_v_path}), shader_module_type::vertex);
+        auto brush_vertex_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(eka2l1::host_path{brush_v_path}), shader_module_type::vertex);
+        auto pen_vertex_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(eka2l1::host_path{pen_v_path}), shader_module_type::vertex);
 
-        auto sprite_norm_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(sprite_norm_f_path), shader_module_type::fragment);
-        auto sprite_mask_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(sprite_mask_f_path), shader_module_type::fragment);
-        auto sprite_upscale_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(sprite_upscaled_f_path), shader_module_type::fragment);
-        auto brush_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(brush_f_path), shader_module_type::fragment);
-        auto pen_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(pen_f_path), shader_module_type::fragment);
+        auto sprite_norm_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(eka2l1::host_path{sprite_norm_f_path}), shader_module_type::fragment);
+        auto sprite_mask_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(eka2l1::host_path{sprite_mask_f_path}), shader_module_type::fragment);
+        auto sprite_upscale_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(eka2l1::host_path{sprite_upscaled_f_path}), shader_module_type::fragment);
+        auto brush_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(eka2l1::host_path{brush_f_path}), shader_module_type::fragment);
+        auto pen_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(eka2l1::host_path{pen_f_path}), shader_module_type::fragment);
 
         sprite_program = std::make_unique<ogl_shader_program>();
         mask_program = std::make_unique<ogl_shader_program>();
@@ -410,10 +438,11 @@ namespace eka2l1::drivers {
 
         std::string extra_header = "";
 
+        host_path shader_file;
         if ((pending_upscale_shader_ == "default") || (pending_upscale_shader_ == "Default")) {
-            pending_upscale_shader_ = sprite_upscaled_f_path;
+            shader_file = host_path(sprite_upscaled_f_path);
         } else {
-            pending_upscale_shader_ = "resources//upscale//" + pending_upscale_shader_ + ".frag";
+            shader_file = host_path("resources/upscale/").join(pending_upscale_shader_ + ".frag");
             if (is_gles) {
                 extra_header = "#version 300 es\n";
             } else {
@@ -421,8 +450,8 @@ namespace eka2l1::drivers {
             }
         }
 
-        auto sprite_norm_vertex_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(sprite_norm_v_path), shader_module_type::vertex);
-        auto sprite_upscale_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(pending_upscale_shader_), shader_module_type::fragment, extra_header);
+        auto sprite_norm_vertex_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(eka2l1::host_path{sprite_norm_v_path}), shader_module_type::vertex);
+        auto sprite_upscale_fragment_module = std::make_unique<ogl_shader_module>(eka2l1::runtime_resource_path(shader_file), shader_module_type::fragment, extra_header);
 
         auto upscale_program_new = std::make_unique<ogl_shader_program>();
 
@@ -1474,7 +1503,7 @@ namespace eka2l1::drivers {
         }
 
         case shader_var_type::mat3: {
-            glUniformMatrix2fv(binding, static_cast<GLsizei>((cmd.data_[2] + 35) / 36), GL_FALSE, reinterpret_cast<const GLfloat *>(data));
+            glUniformMatrix3fv(binding, static_cast<GLsizei>((cmd.data_[2] + 35) / 36), GL_FALSE, reinterpret_cast<const GLfloat *>(data));
             delete[] data;
 
             return;
@@ -1679,6 +1708,105 @@ namespace eka2l1::drivers {
         glBlendColor(red, green, blue, alpha);
     }
 
+    void ogl_graphics_driver::copy_framebuffer_to_texture(command &cmd) {
+        auto *tex = reinterpret_cast<ogl_texture *>(get_graphics_object(cmd.data_[1]));
+        if (!tex) {
+            return;
+        }
+
+        GLint read_fb, draw_fb;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fb);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_fb);
+        const auto source = cmd.data_[0];
+        ogl_framebuffer *fb = nullptr;
+        if (source & HANDLE_BITMAP) {
+            auto *bmp = get_bitmap(source);
+            if (!bmp) {
+                return;
+            }
+            if (!bmp->fb) {
+                bmp->init_fb(this);
+            }
+            fb = static_cast<ogl_framebuffer *>(bmp->fb.get());
+        } else if (source) {
+            fb = reinterpret_cast<ogl_framebuffer *>(get_graphics_object(source));
+            if (!fb) {
+                return;
+            }
+        }
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fb ? fb->get_fbo() : context_->swapchain_framebuffer());
+
+        std::int32_t dimension, level, x, y, width, height, dx, dy, dw, dh;
+        unpack_u64_to_2u32(cmd.data_[2], dimension, level);
+        unpack_u64_to_2u32(cmd.data_[3], x, y);
+        unpack_u64_to_2u32(cmd.data_[4], width, height);
+        unpack_u64_to_2u32(cmd.data_[5], dx, dy);
+        unpack_u64_to_2u32(cmd.data_[6], dw, dh);
+        const GLenum target = dimension == 2 ? GL_TEXTURE_2D : GL_TEXTURE_CUBE_MAP_POSITIVE_X + dimension - 4;
+        if (width <= 0 || height <= 0 || dw <= 0 || dh <= 0) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fb);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fb);
+            return;
+        }
+        if (cmd.data_[7]) {
+            // Legacy alpha is stored in R, and luminance-alpha in RG on the host.
+            const bool luminance_alpha = tex->get_format() == texture_format::rg8;
+            const std::size_t components = luminance_alpha ? 2 : 1;
+            std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
+            std::vector<std::uint8_t> converted(static_cast<std::size_t>(dw) * dh * components);
+            GLint pack_alignment, pack_row_length;
+            glGetIntegerv(GL_PACK_ALIGNMENT, &pack_alignment);
+            glGetIntegerv(GL_PACK_ROW_LENGTH, &pack_row_length);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+            glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            glPixelStorei(GL_PACK_ALIGNMENT, pack_alignment);
+            glPixelStorei(GL_PACK_ROW_LENGTH, pack_row_length);
+            for (int row = 0; row < dh; ++row) {
+                for (int col = 0; col < dw; ++col) {
+                    const auto src = (static_cast<std::size_t>((2 * row + 1) * height / (2 * dh)) * width
+                        + (2 * col + 1) * width / (2 * dw)) * 4;
+                    const auto dest = (static_cast<std::size_t>(row) * dw + col) * components;
+                    if (luminance_alpha) {
+                        converted[dest] = pixels[src];
+                    }
+                    converted[dest + components - 1] = pixels[src + 3];
+                }
+            }
+            const GLenum bind_target = dimension == 2 ? GL_TEXTURE_2D : GL_TEXTURE_CUBE_MAP;
+            GLint binding, unpack_alignment, unpack_row_length;
+            glGetIntegerv(dimension == 2 ? GL_TEXTURE_BINDING_2D : GL_TEXTURE_BINDING_CUBE_MAP, &binding);
+            glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpack_alignment);
+            glGetIntegerv(GL_UNPACK_ROW_LENGTH, &unpack_row_length);
+            glBindTexture(bind_target, static_cast<GLuint>(tex->driver_handle()));
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            glTexSubImage2D(target, level, dx, dy, dw, dh, luminance_alpha ? GL_RG : GL_RED,
+                GL_UNSIGNED_BYTE, converted.data());
+            glPixelStorei(GL_UNPACK_ALIGNMENT, unpack_alignment);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, unpack_row_length);
+            glBindTexture(bind_target, binding);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fb);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fb);
+            return;
+        }
+
+        GLuint dest_fb = 0;
+        glGenFramebuffers(1, &dest_fb);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dest_fb);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target,
+            static_cast<GLuint>(tex->driver_handle()), level);
+        const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glBlitFramebuffer(x, y, x + width, y + height, dx, dy, dx + dw, dy + dh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        if (scissor) {
+            glEnable(GL_SCISSOR_TEST);
+        }
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fb);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fb);
+        glDeleteFramebuffers(1, &dest_fb);
+    }
+
     void ogl_graphics_driver::read_framebuffer(command &cmd) {
         drivers::handle h = cmd.data_[0];
         drivers::ogl_framebuffer *fb = nullptr;
@@ -1686,6 +1814,7 @@ namespace eka2l1::drivers {
         if (h != 0) {
             fb = reinterpret_cast<drivers::ogl_framebuffer*>(get_graphics_object(h));
             if (!fb) {
+                finish(cmd.status_, -1);
                 return;
             }
         }
@@ -1702,6 +1831,8 @@ namespace eka2l1::drivers {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, fb ? fb->get_fbo() : 0);
         glReadPixels(x, y, width, height, format, type, reinterpret_cast<std::uint64_t*>(cmd.data_[4]));
         glBindFramebuffer(GL_READ_FRAMEBUFFER, last_read_fb);
+
+        finish(cmd.status_, 0);
     }
 
     void ogl_graphics_driver::save_gl_state() {
@@ -1951,6 +2082,10 @@ namespace eka2l1::drivers {
 
         case graphics_driver_set_blend_colour:
             set_blend_colour(cmd);
+            break;
+
+        case graphics_driver_copy_framebuffer_to_texture:
+            copy_framebuffer_to_texture(cmd);
             break;
 
         case graphics_driver_read_framebuffer:

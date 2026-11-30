@@ -81,6 +81,7 @@ namespace eka2l1::epoc {
 
         bool resize_needed;
         bool clear_color_enable;
+        bool surface_transparent_ = false;
 
         common::roundabout attached_contexts;
 
@@ -93,6 +94,8 @@ namespace eka2l1::epoc {
         common::region shape_region;
 
         int shadow_height;
+
+        std::int32_t pointer_capture_priority_ = 0;
 
         std::uint32_t max_pointer_buffer_;
         std::vector<epoc::event> pointer_buffer_;
@@ -108,6 +111,8 @@ namespace eka2l1::epoc {
 
         drivers::graphics_command_builder driver_builder_;
         std::unique_ptr<epoc::gdi_store_command_segment> pending_segment_;
+        // A draw may consume pending_segment_ mid-sequence; the next one must start under the same clip.
+        epoc::gdi_store_command last_clip_command_;
         std::vector<canvas_observer*> observers_;
 
         window_surface_attachment background_surface_;
@@ -161,7 +166,11 @@ namespace eka2l1::epoc {
         void report_visiblity_change(const bool forced = false);
 
         bool is_visible() const;
+        bool is_translucent() const;
         bool can_be_physically_seen() const;
+
+        common::region descendants_visible_region() const;
+        common::region surface_visible_region() const;
 
         bool is_faded() const {
             return (flags & flags_faded);
@@ -289,12 +298,15 @@ namespace eka2l1::epoc {
 
         gdi_store_command_collection redraw_segments_;
         std::vector<fbsfont*> using_fonts_;
+        std::size_t pending_commands_before_redraw_ = 0;
 
         explicit redraw_msg_canvas(window_server_client_ptr client, screen *scr, window *parent,
             const epoc::display_mode dmode, const std::uint32_t client_handle);
         ~redraw_msg_canvas() override;
         void update_surface_ui(drivers::graphics_command_builder &builder);
         bool draw_surface_window(drivers::graphics_command_builder &builder);
+        std::unique_ptr<gdi_store_command_segment> flatten_segments(const std::unique_ptr<gdi_store_command_segment> *segments,
+            const std::size_t count);
 
         void invalidate(const eka2l1::rect &irect);
         void on_activate() override;

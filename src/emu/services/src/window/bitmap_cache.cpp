@@ -50,6 +50,22 @@
 #include <lunasvg.h>
 
 namespace eka2l1::epoc {
+    bool bitmap_cache::set_bitmap_writer(bitwise_bitmap *bitmap, const std::shared_ptr<std::function<void()>> &writer) {
+        for (auto it = bitmap_writers_.begin(); it != bitmap_writers_.end();) {
+            if (it->second.expired()) {
+                it = bitmap_writers_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        auto &current = bitmap_writers_[bitmap];
+        if (!current.expired()) {
+            return false;
+        }
+        current = writer;
+        return true;
+    }
+
     bitmap_cache::bitmap_cache(kernel_system *kern_)
         : fbss_(nullptr)
         , kern(kern_) {
@@ -79,6 +95,15 @@ namespace eka2l1::epoc {
         flush_retired(builder);
         eka2l1::drivers::command_list retrieved = builder.retrieve_command_list();
         drv->submit_command_list(retrieved);
+    }
+
+    std::shared_ptr<drivers::handle> bitmap_cache::retain_texture(const drivers::handle texture) {
+        return std::shared_ptr<drivers::handle>(new drivers::handle(texture),
+            [retired = retired_](drivers::handle *handle) {
+                const std::lock_guard<std::mutex> lock(retired->mutex);
+                retired->handles.push_back(*handle);
+                delete handle;
+            });
     }
 
     void bitmap_cache::flush_retired(drivers::graphics_command_builder &builder) {
@@ -232,20 +257,12 @@ namespace eka2l1::epoc {
     }
 
     std::uint64_t bitmap_cache::hash_bitwise_bitmap(epoc::bitwise_bitmap *bw_bmp) {
-        std::uint64_t hash = 0xB1711A3F;
+        XXH64_state_t metadata;
+        XXH64_reset(&metadata, 0xB1711A3F);
+        XXH64_update(&metadata, &bw_bmp->header_, sizeof(bw_bmp->header_));
+        XXH64_update(&metadata, &bw_bmp->byte_width_, sizeof(bw_bmp->byte_width_));
+        XXH64_update(&metadata, &bw_bmp->uid_, sizeof(bw_bmp->uid_));
 
-        // Hash using XXHASH
-        XXH64_state_t *const state = XXH64_createState();
-        XXH64_reset(state, hash);
-
-        // First, hash the single bitmap header
-        XXH64_update(state, reinterpret_cast<const void *>(&bw_bmp->header_), sizeof(loader::sbm_header));
-
-        // Now, hash the byte width and UID, if it changes, we need to update
-        XXH64_update(state, reinterpret_cast<const void *>(&bw_bmp->byte_width_), sizeof(bw_bmp->byte_width_));
-        XXH64_update(state, reinterpret_cast<const void *>(&bw_bmp->uid_), sizeof(bw_bmp->uid_));
-
-        // Lastly, we needs to hash the data, to see if anything changed
         // The header lives in guest-writable memory, so bitmap_size may claim more
         // data than the backing chunk commits; clamp to what the host can read.
         std::uint8_t *data = bw_bmp->data_pointer(fbss_);
@@ -257,12 +274,8 @@ namespace eka2l1::epoc {
             data_len = std::min<std::size_t>(data_len, fbss_->readable_bytes_from(data));
         }
 
-        XXH64_update(state, data, data_len);
-
-        hash = XXH64_digest(state);
-        XXH64_freeState(state);
-
-        return hash;
+        const auto seed = XXH64_digest(&metadata);
+        return data_len && data ? XXH3_64bits_withSeed(data, data_len, seed) : seed;
     }
 
     std::int64_t bitmap_cache::get_suitable_bitmap_index() {
@@ -300,6 +313,15 @@ namespace eka2l1::epoc {
                 bmp->uid_);
 
             return 0;
+        }
+
+        auto writer = bitmap_writers_.find(bmp);
+        if (writer != bitmap_writers_.end()) {
+            if (auto synchronize = writer->second.lock()) {
+                (*synchronize)();
+            } else {
+                bitmap_writers_.erase(writer);
+            }
         }
 
         std::int64_t idx = 0;
@@ -366,12 +388,7 @@ namespace eka2l1::epoc {
 
             driver_textures[idx] = drivers::create_bitmap(driver, bmp->header_.size_pixels, suit_bpp);
             if (snapshot) {
-                texture_snapshots[idx] = std::shared_ptr<drivers::handle>(new drivers::handle(driver_textures[idx]),
-                    [retired = retired_](drivers::handle *handle) {
-                        const std::lock_guard<std::mutex> lock(retired->mutex);
-                        retired->handles.push_back(*handle);
-                        delete handle;
-                    });
+                texture_snapshots[idx] = retain_texture(driver_textures[idx]);
             }
         }
 

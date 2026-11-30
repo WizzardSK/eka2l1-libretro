@@ -46,7 +46,6 @@ namespace eka2l1 {
 
     class kernel_system;
     class window_server;
-    class ntimer;
 }
 
 namespace eka2l1::drivers {
@@ -58,7 +57,7 @@ namespace eka2l1::epoc {
     const std::uint32_t WORD_PALETTE_ENTRIES_COUNT = 16;
 
     // The direct screen access buffer is handed to the guest pre-filled with this value.
-    const std::uint8_t SCREEN_BUFFER_UNTOUCHED_FILL = 255;
+    const std::uint8_t SCREEN_BUFFER_INITIAL_FILL = 255;
 
     struct window;
     struct window_group;
@@ -97,8 +96,10 @@ namespace eka2l1::epoc {
         // Keep the detected DSA format separate from the screen device's mode.
         epoc::display_mode dsa_disp_mode;
         epoc::display_mode dsa_disp_mode_initial;
+        epoc::display_mode dsa_texture_mode = display_mode::color_last;
+        framebuffer_depth_tracker framebuffer_depth;
 
-        std::uint64_t last_vsync;
+        screen_vsync_clock vsync_clock;
         std::uint64_t last_fps_check;
         std::uint64_t last_fps;
         std::uint64_t frame_passed_per_sec;
@@ -129,6 +130,7 @@ namespace eka2l1::epoc {
         eka2l1::vec2 pointer_cursor_pos_;
 
         std::uint32_t flags_ = 0;
+        std::uint32_t min_row_pixels_ = 0;
         std::int32_t active_dsa_count_ = 0;
 
         bool sync_screen_buffer = false;
@@ -171,7 +173,7 @@ namespace eka2l1::epoc {
         std::size_t add_screen_mode_change_callback(void *userdata, screen_mode_change_callback_handler handler);
         bool remove_screen_mode_change_callback(const std::size_t cb);
 
-        void vsync(ntimer *timing, std::uint64_t &next_vsync_us);
+        std::uint64_t vsync_delay_us();
 
         explicit screen(const int number, epoc::config::screen &scr_conf, bool reserve_host_focus = false);
 
@@ -209,6 +211,11 @@ namespace eka2l1::epoc {
         std::uint32_t screen_buffer_byte_width(const epoc::display_mode mode) const;
 
         /**
+         * \brief Check if the emulated framebuffer holds the picture rotated by 180 degrees.
+         */
+        bool is_framebuffer_upside_down() const;
+
+        /**
          * \brief Get the size of this screen, in pixels.
          */
         eka2l1::vec2 size() const;
@@ -231,16 +238,10 @@ namespace eka2l1::epoc {
         void sync_screen_buffer_data(drivers::graphics_driver *driver);
 
         /**
-         * @brief Widen the assumed direct screen access pixel depth once the guest proves
-         *        it writes deeper pixels than the conservative starting guess.
-         */
-        bool promote_dsa_depth_if_deep_pixels_written();
-
-        /**
          * @brief Forget what the last direct screen access client wrote, so the next one
-         *        is measured on its own frames.
+         *        is measured on its own frames without altering guest pixels.
          */
-        void reset_dsa_depth_guess();
+        void reset_framebuffer_tracking();
 
         /**
          * @brief Remember that a client was given the raw framebuffer address.
@@ -253,10 +254,10 @@ namespace eka2l1::epoc {
             const eka2l1::rect *symbian_rects = nullptr, const std::uint32_t rect_count = 0);
 
         /**
-         * @brief Snapshot the directly mapped framebuffer. True if the guest wrote to it
-         *        since the last snapshot.
+         * @brief Select the update source's pixel format, then snapshot the mapped framebuffer.
+         *        True if the pixel format or the mapped contents changed.
          */
-        bool update_direct_framebuffer();
+        bool update_direct_framebuffer(framebuffer_update_source source);
 
         /**
          * \brief Set screen mode.
@@ -347,6 +348,11 @@ namespace eka2l1::epoc {
 
         bool is_screenplay_architecture() const {
             return flags_ & FLAG_IS_SCREENPLAY;
+        }
+
+        // Rows the panel controller scans out, which can be wider than the visible mode.
+        void set_min_row_pixels(const std::uint32_t pixels) {
+            min_row_pixels_ = pixels;
         }
 
         void need_update_visible_regions(const bool value);

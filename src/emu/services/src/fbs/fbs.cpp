@@ -27,6 +27,7 @@
 #include <system/epoc.h>
 
 #include <services/fbs/fbs.h>
+#include <services/fbs/palette.h>
 #include <services/fs/std.h>
 
 #include <common/cvt.h>
@@ -309,6 +310,8 @@ namespace eka2l1 {
         , fntstr_seg(nullptr)
         , bmp_font_vtab(0)
         , session_cache_list(nullptr) {
+        // Host icon decoding reads the palette from frontend threads, possibly before any client connects.
+        palette_256_ = epoc::get_suitable_palette_256(sys->get_symbian_version_use());
     }
 
     static void compressor_thread_func(compress_queue *queue) {
@@ -342,8 +345,6 @@ namespace eka2l1 {
     }
 
     void fbs_server::initialize_server() {
-        initialize_palette();
-
         // Initialize those chunks
         shared_chunk = kern->create_and_add<kernel::chunk>(
                                kernel::owner_type::kernel,
@@ -396,14 +397,14 @@ namespace eka2l1 {
         base_shared_chunk = reinterpret_cast<std::uint8_t *>(shared_chunk->host_base());
         base_large_chunk = reinterpret_cast<std::uint8_t *>(large_chunk->host_base());
 
-        // Belle fbscli keeps an 8-byte header (touch count, volatile flag) in front of plain large
+        // Anna/Belle fbscli keeps an 8-byte header (touch count, volatile flag) in front of plain large
         // bitmap pixels, because clients can no longer write the read-only shared heap.
-        bitmap_data_header_size_ = (kern->get_epoc_version() >= epocver::epoc10) ? 8 : 0;
+        bitmap_data_header_size_ = (kern->get_epoc_version() >= epocver::epoc95) ? 8 : 0;
 
         shared_chunk_allocator = std::make_unique<epoc::chunk_allocator>(shared_chunk);
         large_chunk_allocator = std::make_unique<epoc::chunk_allocator>(large_chunk);
 
-        if (fntstr_seg = sys->get_lib_manager()->load(u"fntstr.dll")) {
+        if (fntstr_seg = sys->get_lib_manager()->load(guest_path(u"fntstr.dll"))) {
             // _ZTV11CBitmapFont @ 97 NONAME ; #<VT>#
             // Skip the filler (vtable start address) and the typeinfo
             if (kern->is_eka1()) {

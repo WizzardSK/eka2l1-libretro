@@ -18,6 +18,7 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <common/path_types.h>
 #include <common/bitmap.h>
 #include <common/buffer.h>
 #include <common/log.h>
@@ -27,6 +28,8 @@
 #include <loader/mbm.h>
 
 namespace eka2l1::loader {
+    static constexpr std::uint32_t ROM_BITMAP_COMPRESSION_BASE = 50;
+
     bool sbm_header::internalize(common::ro_stream &stream) {
         std::uint64_t total_read = 0;
         total_read += stream.read(&bitmap_size, sizeof(std::uint32_t));
@@ -100,6 +103,11 @@ namespace eka2l1::loader {
 
             if (!sbm_headers[index].internalize(*stream)) {
                 return false;
+            }
+
+            // ROM bitmaps are stored as in-memory CBitwiseBitmaps, whose RLE types are offset by 50.
+            if (is_rom_version && (sbm_headers[index].compression >= ROM_BITMAP_COMPRESSION_BASE)) {
+                sbm_headers[index].compression -= ROM_BITMAP_COMPRESSION_BASE;
             }
 
             return true;
@@ -276,7 +284,7 @@ namespace eka2l1::loader {
         return true;
     }
 
-    bool mbm_file::save_bitmap_to_file(const std::size_t index, const char *name) {
+    bool mbm_file::save_bitmap_to_file(const std::size_t index, const host_path &name) {
         if (!is_header_loaded(index)) {
             return false;
         }

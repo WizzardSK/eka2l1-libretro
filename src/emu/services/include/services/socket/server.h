@@ -20,6 +20,8 @@
 
 #pragma once
 
+#include <deque>
+
 #include <services/socket/common.h>
 #include <services/socket/connection.h>
 #include <services/socket/host.h>
@@ -34,6 +36,8 @@
 
 #include <map>
 #include <memory>
+#include <optional>
+#include <string>
 
 namespace eka2l1 {
     namespace epoc::socket {
@@ -46,9 +50,18 @@ namespace eka2l1 {
             std::shared_ptr<connection_reference> reference_;
             std::vector<connection_info> snapshot_;
             conn_progress progress_{};
+            std::optional<std::string> start_preferences_;
             std::unique_ptr<service::ipc_context> progress_request_;
 
+            std::unique_ptr<service::ipc_context> interface_request_;
+            std::shared_ptr<interface_observer> interface_observer_;
+            std::deque<interface_notification> interface_events_;
+
+            void request_interface_notification(service::ipc_context *ctx);
+            void complete_interface_notification();
+
             void cancel_progress();
+            void cancel_interface_notification();
             void set_progress(std::int32_t stage);
             void bind_state(const std::shared_ptr<connection_state> &state, bool monitor = false);
             void attach(service::ipc_context *ctx);
@@ -223,6 +236,8 @@ namespace eka2l1 {
         socket_cn_get_connection_info = 0x52,
         socket_cn_control = 0x53,
         socket_cn_attach = 0x54,
+        socket_cn_all_interface_notification = 0x55,
+        socket_cn_cancel_all_interface_notification = 0x56,
         socket_so_open_with_subconnection = 0x71,
         socket_ss_request_optimal_dealer = 0x3EE,
         socket_cm_api_ext_interface_send_receive = 0x3F0
@@ -264,6 +279,11 @@ namespace eka2l1 {
         socket_reform_hr_open_with_connection = 0x47,
         socket_reform_cn_open_with_cn_type = 0x48,
         socket_reform_cn_open_with_name = 0x49,
+        socket_reform_cn_start = 0x4A,
+        socket_reform_cn_set_start_preferences = 0x4B,
+        socket_reform_cn_get_int_setting = 0x4D,
+        socket_reform_cn_get_des_setting = 0x50,
+        socket_reform_cn_close = 0x97,
         socket_reform_cn_name = 0x98,
         socket_reform_cn_control = 0x10,
         socket_reform_cn_get_long_des_setting = 0x51,
@@ -277,6 +297,7 @@ namespace eka2l1 {
         socket_reform_so_cancel_connect = 0x8C,
         socket_reform_so_cancel_accept = 0x8D,
         socket_reform_so_cancel_all = 0x8E,
+        socket_reform_so_info = 0x8F,
         socket_reform_so_close = 0x88,
         socket_reform_so_cancel_ioctl = 0x89,
         socket_reform_hr_cancel = 0x91,

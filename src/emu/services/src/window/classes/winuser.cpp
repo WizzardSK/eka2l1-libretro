@@ -34,6 +34,7 @@
 #include <kernel/timing.h>
 
 #include <common/log.h>
+#include <common/time.h>
 #include <common/vecx.h>
 #include <config/config.h>
 
@@ -155,6 +156,9 @@ namespace eka2l1::epoc {
 
     void canvas_base::attach_surface(const std::shared_ptr<window_surface> &surface, const surface_configuration &config, bool direct) {
         (direct ? direct_surface_ : background_surface_).attach(surface, config);
+        if (surface_transparent_ && !direct) {
+            scr->need_update_visible_regions(true);
+        }
         surface_damage();
     }
 
@@ -162,6 +166,9 @@ namespace eka2l1::epoc {
         const bool detached_background = background_surface_.detach(surface);
         const bool detached_direct = direct_surface_.detach(surface);
         if (detached_background || detached_direct) {
+            if (surface_transparent_ && detached_background) {
+                scr->need_update_visible_regions(true);
+            }
             surface_damage();
         }
     }
@@ -191,7 +198,7 @@ namespace eka2l1::epoc {
     }
 
     bool canvas_base::draw_surface(drivers::graphics_command_builder &builder, window_surface_attachment &attachment) {
-        if (!attachment.surface || !can_be_physically_seen()) {
+        if (!attachment.surface || !is_visible()) {
             return false;
         }
         auto &source = *attachment.surface;
@@ -201,21 +208,28 @@ namespace eka2l1::epoc {
         }
         attachment.last_revision = source.prepared_revision();
 
-        const int native_rotation = (flags & flag_fix_native_orientation) ? (scr->current_mode().rotation + 180) % 360 : 0;
+        const int native_rotation = (flags & flag_fix_native_orientation) ? (360 - scr->current_mode().rotation) % 360 : 0;
         const auto placement = place_surface(attachment.config, abs_rect, source.size(), scr->display_scale_factor, native_rotation);
         common::region clip;
         clip.add_rect(placement.clip);
-        clip = clip.intersect(visible_region);
+        clip = clip.intersect((&attachment == &background_surface_) ? surface_visible_region() : visible_region);
         if (clip.empty() || placement.destination.empty() || placement.source.empty()) {
             return false;
         }
 
-        builder.set_feature(drivers::graphics_feature::blend, false);
+        const bool blend = surface_transparent_ && (&attachment == &background_surface_);
+        builder.set_feature(drivers::graphics_feature::blend, blend);
+        if (blend) {
+            builder.blend_formula(drivers::blend_equation::add, drivers::blend_equation::add,
+                drivers::blend_factor::one, drivers::blend_factor::one_minus_frag_out_alpha,
+                drivers::blend_factor::one, drivers::blend_factor::one_minus_frag_out_alpha);
+        }
         builder.set_feature(drivers::graphics_feature::depth_test, false);
         builder.clip_bitmap_region(clip, scr->display_scale_factor);
         builder.set_texture_filter(handle, false, drivers::filter_option::linear);
         builder.set_texture_filter(handle, true, drivers::filter_option::linear);
         builder.draw_bitmap(handle, 0, placement.destination, placement.source, { 0, 0 }, static_cast<float>(placement.rotation));
+        builder.set_feature(drivers::graphics_feature::blend, false);
         return true;
     }
 
@@ -244,6 +258,20 @@ namespace eka2l1::epoc {
 
         if (!pending_segment_) {
             pending_segment_ = std::make_unique<gdi_store_command_segment>();
+            if (last_clip_command_.opcode_ != gdi_store_command_invalid) {
+                pending_segment_->add_command(last_clip_command_);
+            }
+        }
+
+        switch (command.opcode_) {
+        case gdi_store_command_set_clip_rect_single:
+        case gdi_store_command_set_clip_rect_multiple:
+        case gdi_store_command_disable_clip:
+            last_clip_command_ = command;
+            break;
+
+        default:
+            break;
         }
 
         if (command.opcode_ == gdi_store_command_draw_bitmap) {
@@ -313,8 +341,38 @@ namespace eka2l1::epoc {
         pending_segment_->add_command(command);
     }
 
+    bool canvas_base::is_translucent() const {
+        return (flags & flags_enable_alpha) || (surface_transparent_ && background_surface_.surface);
+    }
+
     bool canvas_base::can_be_physically_seen() const {
         return is_visible() && !visible_region.empty();
+    }
+
+    common::region canvas_base::descendants_visible_region() const {
+        common::region result;
+        for (const window *cur = child; cur; cur = cur->sibling) {
+            if (cur->type != window_kind::client) {
+                continue;
+            }
+            const canvas_base *cv = reinterpret_cast<const canvas_base *>(cur);
+            result.add_region(cv->visible_region);
+            result.add_region(cv->descendants_visible_region());
+        }
+        return result;
+    }
+
+    common::region canvas_base::surface_visible_region() const {
+        // A GCE background surface lies below the UI layer, so it shows through descendants
+        // that leave their area untouched, unless AUTOCLEAR paints their background.
+        if (!background_surface_.surface || !scr->region_redraw_supported()) {
+            return visible_region;
+        }
+        common::region result = visible_region;
+        common::region below = descendants_visible_region();
+        below.clip(abs_rect);
+        result.add_region(below);
+        return result;
     }
 
     bool canvas_base::is_visible() const {
@@ -496,6 +554,16 @@ namespace eka2l1::epoc {
         }
 
         if (should_trigger_redraw) {
+            // NGA repaints the area the window covered (CWsClientWindow::ResetHiddenFlag): a translucent
+            // window leaves the visible regions below unchanged, so nothing else would repaint it.
+            if (scr->region_redraw_supported()) {
+                for (const auto &area : visible_region.rects_) {
+                    scr->add_server_redraw_region(area);
+                }
+            } else {
+                scr->flags_ |= screen::FLAG_SERVER_REDRAW_PENDING;
+            }
+
             scr->need_update_visible_regions(true);
 
             // Redraw the screen. NOW!
@@ -552,7 +620,7 @@ namespace eka2l1::epoc {
         }
 
         // Want to trigger a screen redraw
-        if (can_be_physically_seen()) {
+        if (is_visible() && !surface_visible_region().empty()) {
             epoc::animation_scheduler *sched = client->get_ws().get_anim_scheduler();
             ntimer *timing = client->get_ws().get_ntimer();
 
@@ -639,6 +707,8 @@ namespace eka2l1::epoc {
 
     void canvas_base::set_transparency_alpha_channel(service::ipc_context &context, ws_cmd &cmd) {
         flags |= flags_enable_alpha;
+        scr->need_update_visible_regions(true);
+        surface_damage();
         LOG_TRACE(SERVICE_WINDOW, "Enable alpha for window {}", id);
         context.complete(epoc::error_none);
     }
@@ -994,10 +1064,28 @@ namespace eka2l1::epoc {
         }
 
         case EWsWinOpSetPointerCapture: {
-            // TODO: !
+            // RWindowBase::TCaptureFlags; drag-drop and all-groups only apply with capture enabled.
+            const std::uint32_t capture = *reinterpret_cast<std::uint32_t *>(cmd.data_ptr);
+            flags &= ~(flags_pointer_capture | flags_pointer_capture_drag_drop | flags_pointer_capture_all_groups);
+
+            if (capture & 1) {
+                flags |= flags_pointer_capture;
+                flags |= (capture & 2) ? flags_pointer_capture_drag_drop : 0;
+                flags |= (capture & 4) ? flags_pointer_capture_all_groups : 0;
+            }
+
             ctx.complete(epoc::error_none);
             break;
         }
+
+        case EWsWinOpSetPointerCapturePriority:
+            pointer_capture_priority_ = *reinterpret_cast<std::int32_t *>(cmd.data_ptr);
+            ctx.complete(epoc::error_none);
+            break;
+
+        case EWsWinOpGetPointerCapturePriority:
+            ctx.complete(pointer_capture_priority_);
+            break;
 
         case EWsWinOpActivate:
             activate(ctx, cmd);
@@ -1075,7 +1163,133 @@ namespace eka2l1::epoc {
             fix_native_orientation(ctx, cmd);
             break;
 
+        case EWsWinOpSetBackgroundSurface: {
+            if (cmd.header.cmd_len < sizeof(surface_id)) {
+                ctx.complete(epoc::error_argument);
+                break;
+            }
+            const auto id = *static_cast<const surface_id *>(cmd.data_ptr);
+            auto surface = client->get_ws().surfaces().find(id);
+            if (!surface) {
+                ctx.complete(epoc::error_not_found);
+                break;
+            }
+            const std::lock_guard<std::mutex> guard(scr->screen_mutex);
+            attach_surface(surface, surface_configuration{});
+            ctx.complete(epoc::error_none);
+            break;
+        }
+
+        case EWsWinOpRemoveBackgroundSurface: {
+            if (cmd.header.cmd_len < sizeof(std::int32_t)) {
+                ctx.complete(epoc::error_argument);
+                break;
+            }
+            const bool redraw = *static_cast<const std::int32_t *>(cmd.data_ptr) != 0;
+            const std::lock_guard<std::mutex> guard(scr->screen_mutex);
+            if (background_surface_.surface) {
+                background_surface_.detach(background_surface_.surface);
+                if (surface_transparent_) {
+                    scr->need_update_visible_regions(true);
+                }
+                if (redraw) {
+                    surface_damage();
+                }
+            }
+            ctx.complete(epoc::error_none);
+            break;
+        }
+
+        case EWsWinOpGetBackgroundSurfaceConfig:
+        case EWsWinOpSetBackgroundSurfaceConfig: {
+            struct guest_surface_configuration {
+                std::uint32_t size;
+                surface_id id;
+                std::int32_t orientation;
+                eka2l1::rect extent;
+                eka2l1::rect viewport;
+                std::uint32_t flip;
+            };
+            static_assert(sizeof(guest_surface_configuration) == 60);
+            if (cmd.header.cmd_len < sizeof(std::uint32_t)) {
+                ctx.complete(epoc::error_argument);
+                break;
+            }
+            guest_surface_configuration config{};
+            const auto config_size = *static_cast<const std::uint32_t *>(cmd.data_ptr);
+            if ((config_size != 56 && config_size < sizeof(config))
+                || cmd.header.cmd_len < std::min<std::uint32_t>(config_size, sizeof(config))) {
+                ctx.complete(epoc::error_argument);
+                break;
+            }
+            if (cmd.header.op == EWsWinOpGetBackgroundSurfaceConfig) {
+                const std::lock_guard<std::mutex> guard(scr->screen_mutex);
+                auto surface = background_surface_.surface;
+                if (!surface) {
+                    ctx.complete(epoc::error_not_found);
+                    break;
+                }
+                config.size = std::min<std::uint32_t>(config_size, sizeof(config));
+                config.id = client->get_ws().surfaces().add(surface);
+                config.orientation = ((-background_surface_.config.rotation / 90) % 4 + 4) % 4;
+                config.extent = background_surface_.config.extent.value_or(eka2l1::rect({ 0, 0 }, size()));
+                config.viewport = background_surface_.config.viewport.value_or(eka2l1::rect({ 0, 0 }, surface->size()));
+                config.extent.transform_to_symbian_rectangle();
+                config.viewport.transform_to_symbian_rectangle();
+                ctx.write_data_to_descriptor_argument(reply_slot, reinterpret_cast<const std::uint8_t *>(&config), config.size);
+                ctx.complete(epoc::error_none);
+                break;
+            }
+            std::memcpy(&config, cmd.data_ptr, std::min<std::uint32_t>(config_size, sizeof(config)));
+            auto surface = client->get_ws().surfaces().find(config.id);
+            if (!surface || config.orientation < 0 || config.orientation > 3) {
+                ctx.complete(surface ? epoc::error_argument : epoc::error_not_found);
+                break;
+            }
+            if (config.flip) {
+                ctx.complete(epoc::error_not_supported);
+                break;
+            }
+            config.extent.transform_from_symbian_rectangle();
+            config.viewport.transform_from_symbian_rectangle();
+            surface_configuration placement;
+            placement.rotation = (4 - config.orientation) % 4 * 90;
+            if (!config.extent.empty()) {
+                placement.extent = config.extent;
+            }
+            if (!config.viewport.empty()) {
+                placement.viewport = config.viewport;
+            }
+            if (cmd.header.cmd_len < config_size + sizeof(std::int32_t)) {
+                ctx.complete(epoc::error_argument);
+                break;
+            }
+            // The wire object can be larger than its negotiated Size() field.
+            const auto redraw_offset = cmd.header.cmd_len - sizeof(std::int32_t);
+            const bool redraw = *reinterpret_cast<const std::int32_t *>(static_cast<const std::uint8_t *>(cmd.data_ptr) + redraw_offset) != 0;
+            const std::lock_guard<std::mutex> guard(scr->screen_mutex);
+            background_surface_.attach(surface, placement);
+            if (surface_transparent_) {
+                scr->need_update_visible_regions(true);
+            }
+            if (redraw) {
+                surface_damage();
+            }
+            ctx.complete(epoc::error_none);
+            break;
+        }
+
         case EWsWinOpSetSurfaceTransparency:
+            if (cmd.header.cmd_len < sizeof(std::int32_t)) {
+                ctx.complete(epoc::error_argument);
+                break;
+            }
+            surface_transparent_ = *static_cast<const std::int32_t *>(cmd.data_ptr) != 0;
+            scr->need_update_visible_regions(true);
+            surface_damage();
+            ctx.complete(epoc::error_none);
+            break;
+
         case EWsWinOpSendEffectCommand:
             ctx.complete(epoc::error_none);
             break;
@@ -1197,12 +1411,68 @@ namespace eka2l1::epoc {
         builder.bind_bitmap(scr->screen_texture);
     }
 
+    std::unique_ptr<gdi_store_command_segment> redraw_msg_canvas::flatten_segments(const std::unique_ptr<gdi_store_command_segment> *segments,
+        const std::size_t count) {
+        const eka2l1::vec2 pixel_size = size() * scr->display_scale_factor;
+        if (pixel_size.x <= 0 || pixel_size.y <= 0) {
+            return nullptr;
+        }
+
+        drivers::graphics_driver *driver = client->get_ws().get_graphics_driver();
+        epoc::bitmap_cache *bcache = client->get_ws().get_bitmap_cache();
+        const drivers::filter_option filter = client->get_ws().get_kernel_system()->get_config()->nearest_neighbor_filtering
+            ? drivers::filter_option::nearest : drivers::filter_option::linear;
+
+        const drivers::handle texture = drivers::create_bitmap(driver, pixel_size, 32);
+        if (!texture) {
+            return nullptr;
+        }
+
+        drivers::graphics_command_builder builder;
+        builder.bind_bitmap(texture);
+        builder.set_feature(drivers::graphics_feature::cull, false);
+        builder.set_feature(drivers::graphics_feature::depth_test, false);
+        builder.set_feature(drivers::graphics_feature::clipping, false);
+        builder.set_feature(drivers::graphics_feature::stencil_test, false);
+        builder.set_feature(drivers::graphics_feature::blend, false);
+        builder.clear(eka2l1::vecx<float, 6>({ 0, 0, 0, 0, 1, 0 }), drivers::draw_buffer_bit_color_buffer);
+
+        auto merged = std::make_unique<gdi_store_command_segment>();
+        merged->type_ = gdi_store_command_segment_redraw;
+        merged->creation_date_ = common::get_current_utc_time_in_microseconds_since_epoch();
+
+        for (std::size_t i = 0; i < count; i++) {
+            const gdi_store_command_segment &segment = *segments[i];
+            merged->region_.add_region(segment.region_);
+
+            builder.clip_bitmap_region(segment.region_, scr->display_scale_factor);
+            gdi_command_builder gdi_builder(driver, builder, *bcache, filter, { 0, 0 }, scr->display_scale_factor,
+                segment.region_, true);
+            gdi_builder.build_segment(segment);
+        }
+
+        builder.bind_bitmap(0);
+        drivers::command_list list = builder.retrieve_command_list();
+        driver->submit_command_list(list);
+
+        gdi_store_command draw;
+        draw.opcode_ = gdi_store_command_draw_raw_texture;
+        auto &data = draw.get_data_struct<gdi_store_command_draw_raw_texture_data>();
+        data.texture_ = texture;
+        data.dest_rect_ = eka2l1::rect({ 0, 0 }, size());
+        data.flags_ = 0;
+        draw.resources_.push_back(bcache->retain_texture(texture));
+
+        merged->add_command(draw);
+        return merged;
+    }
+
     bool redraw_msg_canvas::draw_surface_window(drivers::graphics_command_builder &builder) {
         if (size().x <= 0 || size().y <= 0) {
             return false;
         }
         const bool server_redraw = (scr->flags_ & screen::FLAG_SERVER_REDRAW_PENDING)
-            && !scr->server_redraw_clip(visible_region).empty();
+            && !scr->server_redraw_clip(surface_visible_region()).empty();
         if (!surface_changed() && !pending_segment_ && !server_redraw && surface_ui_) {
             return false;
         }
@@ -1210,7 +1480,7 @@ namespace eka2l1::epoc {
         update_surface_ui(builder);
         builder.set_feature(drivers::graphics_feature::blend, false);
         builder.clip_bitmap_region(visible_region, scr->display_scale_factor);
-        if (clear_color_enable) {
+        if (clear_color_enable && !visible_region.empty() && !(surface_transparent_ && background_surface_.surface)) {
             auto color = common::rgba_to_vec(clear_color);
             if (!is_display_mode_alpha(display_mode())) {
                 color.w = 255;
@@ -1220,6 +1490,9 @@ namespace eka2l1::epoc {
         }
         background_region.make_empty();
         draw_surface(builder, background_surface_);
+        if (visible_region.empty()) {
+            return true;
+        }
 
         builder.clip_bitmap_region(visible_region, scr->display_scale_factor);
         builder.set_feature(drivers::graphics_feature::blend, true);
@@ -1322,6 +1595,21 @@ namespace eka2l1::epoc {
         redraw_rect_curr.make_empty();
         redraw_segments_.promote_last_segment();
 
+        if (!surface_ui_ && pending_segment_) {
+            // The server recomposite replays this redraw from the store; keeping it queued too
+            // would pile up stale frames and paint them over newer content later.
+            const std::lock_guard<std::mutex> guard(scr->screen_mutex);
+            auto &commands = pending_segment_->commands_;
+            if (pending_commands_before_redraw_ == 0 || pending_commands_before_redraw_ > commands.size()) {
+                pending_segment_.reset();
+            } else {
+                commands.resize(pending_commands_before_redraw_);
+                if (last_clip_command_.opcode_ != gdi_store_command_invalid) {
+                    commands.push_back(last_clip_command_);
+                }
+            }
+        }
+
         if (content_changed()) {
             // Newly completed redraw content must be composited in correct z-order:
             // an incremental client-path update can be overdrawn by later updates of
@@ -1373,6 +1661,10 @@ namespace eka2l1::epoc {
 
         // remove all pending redraws. End redraw will report invalidates later
         client->remove_redraws(this);
+        {
+            const std::lock_guard<std::mutex> guard(scr->screen_mutex);
+            pending_commands_before_redraw_ = pending_segment_ ? pending_segment_->commands_.size() : 0;
+        }
         redraw_segments_.add_new_segment(redraw_rect_curr, epoc::gdi_store_command_segment_pending_redraw);
 
         if (surface_ui_) {
@@ -1417,15 +1709,20 @@ namespace eka2l1::epoc {
     void redraw_msg_canvas::add_draw_command(gdi_store_command &command) {
         const std::lock_guard<std::mutex> guard(scr->screen_mutex);
 
+        const bool retains_pixels = client->get_ws().no_redraw_storing_enabled();
         bool created_non_redraw_segment = false;
         if ((flags & flags_in_redraw) == 0) {
             eka2l1::rect full_size_rect(eka2l1::vec2(0, 0), abs_rect.size);
 
             // Not in redraw? Try to cleanup non redraw segments to make ways
-            if (redraw_segments_.clean_old_nonredraw_segments()) {
-                // With no redraw store, segments aging is ineffective. So just ignore...
-                if (!client->get_ws().no_redraw_storing_enabled())
-                    invalidate(full_size_rect);
+            if (retains_pixels) {
+                // Without a redraw store the client is never asked to repaint, so aged draws keep their pixels.
+                redraw_segments_.clean_old_nonredraw_segments([this](const std::unique_ptr<gdi_store_command_segment> *segments,
+                    const std::size_t count) {
+                    return flatten_segments(segments, count);
+                });
+            } else if (redraw_segments_.clean_old_nonredraw_segments()) {
+                invalidate(full_size_rect);
             }
 
             gdi_store_command_segment *current_segment = redraw_segments_.get_current_segment();
@@ -1446,7 +1743,6 @@ namespace eka2l1::epoc {
         }
 
         gdi_store_command_segment *current_segment = redraw_segments_.get_current_segment();
-        const bool retains_pixels = client->get_ws().no_redraw_storing_enabled();
         if (!retains_pixels) {
             // Symbian redraw stores retain bitmap handles, not copies of their pixels.
             current_segment->add_command(command);
@@ -1456,7 +1752,7 @@ namespace eka2l1::epoc {
             current_segment->add_command(command);
         }
         // Without redraw storing, earlier pixels may exist only in the screen bitmap.
-        if ((created_non_redraw_segment && !client->get_ws().no_redraw_storing_enabled()) || (flags & flags_enable_alpha)) {
+        if ((created_non_redraw_segment && !retains_pixels) || (flags & flags_enable_alpha)) {
             scr->flags_ |= screen::FLAG_SERVER_REDRAW_PENDING;
         }
     }
@@ -1481,7 +1777,7 @@ namespace eka2l1::epoc {
     }
 
     bool redraw_msg_canvas::draw(drivers::graphics_command_builder &builder) {
-        if (!can_be_physically_seen()) {
+        if (!is_visible() || surface_visible_region().empty()) {
             // No need to redraw this window yet. It doesn't even have any content ready.
             return false;
         }
@@ -1572,7 +1868,9 @@ namespace eka2l1::epoc {
                 draw_surface(builder, background_surface_);
             }
             drivers::command_list cmd_list = driver_builder_.retrieve_command_list();
-            if (pending_segment_) {
+            // An earlier scheduled refresh can run before EndRedraw; keep the
+            // unfinished commands queued just like the pending redraw-store segment.
+            if (pending_segment_ && !(flags & flags_in_redraw)) {
                 builder.clip_bitmap_region(visible_region, scr->display_scale_factor);
 
                 gdi_command_builder gdi_builder(client->get_ws().get_graphics_driver(), builder,
@@ -1649,6 +1947,23 @@ namespace eka2l1::epoc {
         case EWsWinOpStoreDrawCommands:
             store_draw_commands(ctx, cmd);
             break;
+
+        case EWsWinOpClearRedrawStore: {
+            const std::lock_guard<std::mutex> guard(scr->screen_mutex);
+            redraw_segments_ = gdi_store_command_collection();
+            pending_segment_.reset();
+            if (surface_ui_) {
+                drivers::graphics_command_builder cleanup;
+                cleanup.destroy_bitmap(surface_ui_);
+                auto commands = cleanup.retrieve_command_list();
+                client->get_ws().get_graphics_driver()->submit_command_list(commands);
+                surface_ui_ = 0;
+            }
+            invalidate(bounding_rect());
+            surface_damage();
+            ctx.complete(epoc::error_none);
+            break;
+        }
 
         default:
             LOG_WARN(SERVICE_WINDOW, "Unimplemented redraw canvas opcode 0x{:X}!", cmd.header.op);

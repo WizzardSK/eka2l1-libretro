@@ -52,7 +52,7 @@ namespace eka2l1::libretro {
                 continue;
             }
 
-            common::create_directories(eka2l1::file_directory(target));
+            common::create_directories(eka2l1::host_path{ eka2l1::file_directory(target) });
 
             std::ofstream out(target, std::ios::binary | std::ios::trunc);
             if (!out.is_open()) {
@@ -109,17 +109,17 @@ namespace eka2l1::libretro {
                 continue;
             }
 
-            auto host_path = io->get_raw_path(guest_path);
-            if (!host_path.has_value()) {
+            auto raw = io->get_raw_path(eka2l1::guest_path(std::u16string(guest_path)));
+            if (!raw.has_value()) {
                 continue;
             }
 
-            const std::string target = common::ucs2_to_utf8(host_path.value());
-            const std::string backup = target + ".bak";
+            const eka2l1::host_path target = raw.value();
+            const eka2l1::host_path backup = target + ".bak";
             if (common::exists(target) && !common::exists(backup)) {
                 common::move_file(target, backup);
             }
-            common::copy_file(eka2l1::add_path(data_root_, patch_path), target, true);
+            common::copy_file(eka2l1::host_path{ eka2l1::add_path(data_root_, patch_path) }, target, true);
         }
 
         manager::packages *pkgmngr = symsys->get_packages();
@@ -143,13 +143,13 @@ namespace eka2l1::libretro {
     bool emulator::bring_up(const std::string &data_root) {
         data_root_ = data_root;
         unpack_resources();
-        eka2l1::set_runtime_resource_root(data_root);
+        eka2l1::set_runtime_resource_root(eka2l1::host_path{ data_root });
 
         conf.deserialize();
 
         // The frontend's directory wins over whatever the config file carries:
         // a core does not get to keep state where it likes.
-        conf.storage = data_root;
+        conf.storage = eka2l1::host_path{ data_root };
         data_root_ = data_root;
 
         app_settings = std::make_unique<config::app_settings>(&conf);
@@ -162,7 +162,7 @@ namespace eka2l1::libretro {
         // Where game card archives are unpacked before being copied onto
         // drive E (and other scratch files); empty, it is "cache/" in the
         // frontend's working directory
-        comp.cache_root_ = eka2l1::add_path(data_root, "cache/");
+        comp.cache_root_ = eka2l1::host_path{ eka2l1::add_path(data_root, "cache/") };
 
         symsys = std::make_unique<eka2l1::system>(comp);
 
