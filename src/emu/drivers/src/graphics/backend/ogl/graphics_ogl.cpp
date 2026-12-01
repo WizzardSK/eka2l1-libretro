@@ -2137,8 +2137,14 @@ namespace eka2l1::drivers {
     }
 
     void ogl_graphics_driver::abort() {
+        // First: a sender may be waiting for room in the queue with mut_ held
         list_queue.abort();
-        should_stop = true;
+
+        {
+            // So that no waiter is between its check and its sleep
+            const std::lock_guard<std::mutex> guard(mut_);
+            should_stop = true;
+        }
 
         cond_.notify_all();
     }

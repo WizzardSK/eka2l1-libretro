@@ -41,7 +41,8 @@ namespace eka2l1::drivers {
 
         std::unique_lock<std::mutex> ulock(drv->mut_);
         drv->submit_command_list(cmd_list);
-        drv->cond_.wait(ulock, [&]() { return status != -100; });
+        // Nobody is left to answer once the driver is aborted
+        drv->cond_.wait(ulock, [&]() { return (status != -100) || drv->aborted(); });
 
         return status;
     }
