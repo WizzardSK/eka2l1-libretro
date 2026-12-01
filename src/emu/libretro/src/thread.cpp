@@ -74,7 +74,10 @@ namespace eka2l1::libretro {
 
         frame_ready_ = false;
 
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+        // Less than a frame of the frontend's: with nothing new to show it
+        // repeats the last one at its usual rate, and a run's worth of sound
+        // (1/60 s) never takes longer than that to come
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(12);
 
         while (!frame_ready_ && !should_quit_.load()) {
             const auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()).count();
