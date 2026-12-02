@@ -471,6 +471,19 @@ if (NINTENDO_SWITCH2)
             file(WRITE "${libuv_SOURCE_DIR}/src/unix/core.c" "${UV_CORE_NEW}")
         endif()
     endif()
+    # libuv knows no Switch 2: the platform part from its portable files
+    # (poll(), clock_gettime, no process title, no file events, getifaddrs);
+    # the rest it asks the system for is in src/emu/libretro/switch2/compat.c
+    foreach (uv_target uv uv_a)
+        if (TARGET ${uv_target} AND libuv_SOURCE_DIR)
+            target_sources(${uv_target} PRIVATE
+                "${libuv_SOURCE_DIR}/src/unix/posix-poll.c"
+                "${libuv_SOURCE_DIR}/src/unix/posix-hrtime.c"
+                "${libuv_SOURCE_DIR}/src/unix/no-proctitle.c"
+                "${libuv_SOURCE_DIR}/src/unix/no-fsevents.c"
+                "${libuv_SOURCE_DIR}/src/unix/bsd-ifaddrs.c")
+        endif()
+    endforeach()
 endif()
 if (ANDROID)
     foreach (uv_target uv uv_a)

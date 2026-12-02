@@ -4,6 +4,12 @@
  * nothing executable); file mappings are read into memory.
  */
 #include <errno.h>
+#include <grp.h>
+#include <pwd.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <sys/wait.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,3 +102,70 @@ int uname(struct utsname *buf)
 
 int getpriority(int which, id_t who) { (void)which; (void)who; return 0; }
 int setpriority(int which, id_t who, int prio) { (void)which; (void)who; (void)prio; errno = EPERM; return -1; }
+
+/* No users, processes, signals or terminals there: each fails as on a
+ * system that refuses it, or does nothing */
+uid_t geteuid(void) { return 0; }
+pid_t getppid(void) { return 1; }
+int setuid(uid_t u) { (void)u; return 0; }
+int setgid(gid_t g) { (void)g; return 0; }
+int setgroups(size_t n, const gid_t *l) { (void)n; (void)l; return 0; }
+pid_t setsid(void) { errno = EPERM; return -1; }
+int chown(const char *p, uid_t u, gid_t g) { (void)p; (void)u; (void)g; return 0; }
+int fchown(int fd, uid_t u, gid_t g) { (void)fd; (void)u; (void)g; return 0; }
+int lchown(const char *p, uid_t u, gid_t g) { (void)p; (void)u; (void)g; return 0; }
+int execvp(const char *f, char *const argv[]) { (void)f; (void)argv; errno = ENOSYS; return -1; }
+pid_t waitpid(pid_t pid, int *st, int opt) { (void)pid; (void)st; (void)opt; errno = ECHILD; return -1; }
+int pipe(int fds[2]) { (void)fds; errno = ENOSYS; return -1; }
+int getpagesize(void) { return 4096; }
+int getpwuid_r(uid_t u, struct passwd *pw, char *buf, size_t len, struct passwd **res) { (void)u; (void)pw; (void)buf; (void)len; *res = 0; return ENOENT; }
+int getrusage(int who, struct rusage *ru) { (void)who; memset(ru, 0, sizeof(*ru)); return 0; }
+int pthread_setname_np(pthread_t t, const char *n) { (void)t; (void)n; return 0; }
+int pthread_sigmask(int how, const sigset_t *set, sigset_t *old) { (void)how; (void)set; if (old) memset(old, 0, sizeof(*old)); return 0; }
+int sigprocmask(int how, const sigset_t *set, sigset_t *old) { (void)how; (void)set; if (old) memset(old, 0, sizeof(*old)); return 0; }
+int sigaction(int sig, const struct sigaction *act, struct sigaction *old) { (void)sig; (void)act; if (old) memset(old, 0, sizeof(*old)); return 0; }
+char *ptsname(int fd) { (void)fd; errno = ENOSYS; return 0; }
+int ttyname_r(int fd, char *buf, size_t len) { (void)fd; (void)buf; (void)len; return ENOTTY; }
+void cfmakeraw(struct termios *t) { (void)t; }
+long sysconf(int name)
+{
+#ifdef _SC_NPROCESSORS_ONLN
+	if (name == _SC_NPROCESSORS_ONLN) return 4;
+#endif
+#ifdef _SC_NPROCESSORS_CONF
+	if (name == _SC_NPROCESSORS_CONF) return 4;
+#endif
+#ifdef _SC_PAGESIZE
+	if (name == _SC_PAGESIZE) return 4096;
+#endif
+	errno = EINVAL;
+	return -1;
+}
+ssize_t pread(int fd, void *buf, size_t n, off_t off)
+{
+	off_t cur = lseek(fd, 0, SEEK_CUR);
+	if (lseek(fd, off, SEEK_SET) < 0) return -1;
+	ssize_t r = read(fd, buf, n);
+	lseek(fd, cur, SEEK_SET);
+	return r;
+}
+ssize_t pwrite(int fd, const void *buf, size_t n, off_t off)
+{
+	off_t cur = lseek(fd, 0, SEEK_CUR);
+	if (lseek(fd, off, SEEK_SET) < 0) return -1;
+	ssize_t r = write(fd, buf, n);
+	lseek(fd, cur, SEEK_SET);
+	return r;
+}
+
+/* libarchive's external filter programs: none */
+int __archive_create_child(const char *cmd, int *in, int *out, pid_t *child) { (void)cmd; (void)in; (void)out; (void)child; return -25; }
+void __archive_check_child(int in, int out) { (void)in; (void)out; }
+
+/* libuv's system queries that its portable files leave out */
+int uv_cpu_info(void **infos, int *count) { *infos = 0; *count = 0; return -ENOSYS; }
+int uv_exepath(char *buf, size_t *size) { (void)buf; (void)size; return -ENOSYS; }
+uint64_t uv_get_total_memory(void) { return 0; }
+uint64_t uv_get_constrained_memory(void) { return 0; }
+void uv_loadavg(double avg[3]) { avg[0] = avg[1] = avg[2] = 0; }
+int uv_uptime(double *up) { *up = 0; return 0; }
