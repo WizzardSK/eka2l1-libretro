@@ -9,6 +9,10 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
+#include <stdio.h>
+#include <sys/eventfd.h>
+#include <sys/statfs.h>
+#include <sys/utsname.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -73,4 +77,18 @@ long long mbedtls_ms_time(void)
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+int eventfd(unsigned int initval, int flags) { (void)initval; (void)flags; errno = ENOSYS; return -1; }
+int eventfd_read(int fd, eventfd_t *value) { (void)fd; (void)value; errno = ENOSYS; return -1; }
+int eventfd_write(int fd, eventfd_t value) { (void)fd; (void)value; errno = ENOSYS; return -1; }
+int statfs(const char *path, struct statfs *buf) { (void)path; (void)buf; errno = ENOSYS; return -1; }
+int uname(struct utsname *buf)
+{
+	snprintf(buf->sysname, sizeof(buf->sysname), "Horizon");
+	snprintf(buf->nodename, sizeof(buf->nodename), "switch2");
+	snprintf(buf->release, sizeof(buf->release), "2");
+	snprintf(buf->version, sizeof(buf->version), "libounce");
+	snprintf(buf->machine, sizeof(buf->machine), "aarch64");
+	return 0;
 }

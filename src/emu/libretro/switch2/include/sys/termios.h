@@ -73,6 +73,16 @@ struct termios {
 #define B921600 0010007
 
 #define TCSANOW 0
+#ifndef TCSADRAIN
+#define TCSADRAIN 1
+#define TCSAFLUSH 2
+#endif
+#define INPCK 0000020
+#define ONLCR 0000004
+#define TIOCGWINSZ 0x5413
+struct winsize {
+	unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel;
+};
 #define TCIOFLUSH 2
 
 #ifndef TIOCMGET

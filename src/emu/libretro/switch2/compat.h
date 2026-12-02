@@ -7,17 +7,38 @@
 #include <errno.h>
 #include <pthread.h>
 #include <time.h>
-#include <unistd.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <limits.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 /* newlib's BSD name for O_SYNC, an enum member in uvw (FSYNC = UV_FS_FSYNC) */
 #undef FSYNC
 
 /* newlib's struct tm has neither: times are UTC there */
 #define tm_gmtoff tm_isdst * 0
-#define tm_zone tm_isdst * 0
+#define tm_zone tm_isdst * 0 + (const char *)0
 /* newlib's name for it */
 #define timezone _timezone
 #define fwrite_unlocked fwrite
+/* newlib's off_t and struct stat are 64-bit already */
+#define stat64 stat
+#define fstat64 fstat
+#define lstat64 lstat
+#ifndef SSIZE_MAX
+#define SSIZE_MAX LONG_MAX
+#endif
+#ifndef SA_RESETHAND
+#define SA_RESETHAND 0x80000000
+#endif
+#ifndef IP_ADD_MEMBERSHIP
+#define IP_ADD_MEMBERSHIP 35
+#define IP_DROP_MEMBERSHIP 36
+struct ip_mreq {
+	struct in_addr imr_multiaddr;
+	struct in_addr imr_interface;
+};
+#endif
 
 #ifdef __cplusplus
 extern "C" {
