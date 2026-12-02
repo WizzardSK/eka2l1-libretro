@@ -8,6 +8,9 @@
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+/* newlib's BSD name for O_SYNC, an enum member in uvw (FSYNC = UV_FS_FSYNC) */
+#undef FSYNC
 
 /* newlib's struct tm has neither: times are UTC there */
 #define tm_gmtoff tm_isdst * 0
