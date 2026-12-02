@@ -2,6 +2,7 @@
  * leaves out or names otherwise, for EKA2L1 and its libraries. */
 #ifndef EKA2L1_LIBOUNCE_COMPAT_H
 #define EKA2L1_LIBOUNCE_COMPAT_H
+#ifndef EKA2L1_NO_COMPAT
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <errno.h>
@@ -39,6 +40,17 @@ struct ip_mreq {
 	struct in_addr imr_interface;
 };
 #endif
+#ifndef IPV6_ADD_MEMBERSHIP
+#define IPV6_ADD_MEMBERSHIP 20
+#define IPV6_DROP_MEMBERSHIP 21
+struct ipv6_mreq {
+	struct in6_addr ipv6mr_multiaddr;
+	unsigned int ipv6mr_interface;
+};
+#endif
+#ifndef PRIO_PROCESS
+#define PRIO_PROCESS 0
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,4 +68,5 @@ int fchdir(int fd);
 #ifdef __cplusplus
 }
 #endif
+#endif /* EKA2L1_NO_COMPAT */
 #endif

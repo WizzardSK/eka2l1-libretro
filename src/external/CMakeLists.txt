@@ -367,6 +367,15 @@ option(CAPSTONE_XCORE_SUPPORT "XCore support" OFF)
 option(CAPSTONE_X86_SUPPORT "x86 support" OFF)
 
 add_subdirectory(capstone EXCLUDE_FROM_ALL)
+if (NINTENDO_SWITCH2)
+    # capstone's SH disassembler has variables named read and write: without
+    # the Switch 2 compatibility header (src/emu/libretro/switch2/compat.h)
+    foreach (cs_target capstone capstone-static capstone-shared)
+        if (TARGET ${cs_target})
+            target_compile_definitions(${cs_target} PRIVATE EKA2L1_NO_COMPAT)
+        endif()
+    endforeach()
+endif()
 
 # libfat
 add_subdirectory(libfat)
@@ -438,6 +447,19 @@ set (BUILD_TESTING OFF CACHE INTERNAL "Enable testing with ctest." FORCE)
 set(USE_LIBCPP OFF CACHE BOOL "" FORCE)
 
 add_subdirectory(uvw)
+if (NINTENDO_SWITCH2)
+    # newlib's struct rusage has only the times: libuv copies the rest only
+    # where they exist
+    FetchContent_GetProperties(libuv)
+    if (libuv_SOURCE_DIR AND EXISTS "${libuv_SOURCE_DIR}/src/unix/core.c")
+        file(READ "${libuv_SOURCE_DIR}/src/unix/core.c" UV_CORE)
+        string(REPLACE "#if !defined(__MVS__) && !defined(__HAIKU__)\n  rusage->ru_maxrss"
+            "#if !defined(__MVS__) && !defined(__HAIKU__) && !defined(__SWITCH2__)\n  rusage->ru_maxrss" UV_CORE_NEW "${UV_CORE}")
+        if (NOT UV_CORE_NEW STREQUAL UV_CORE)
+            file(WRITE "${libuv_SOURCE_DIR}/src/unix/core.c" "${UV_CORE_NEW}")
+        endif()
+    endif()
+endif()
 if (ANDROID)
     foreach (uv_target uv uv_a)
         if (TARGET ${uv_target})

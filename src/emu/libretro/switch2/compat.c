@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <sys/eventfd.h>
 #include <sys/statfs.h>
+#include <sys/resource.h>
 #include <sys/utsname.h>
 #include <termios.h>
 #include <time.h>
@@ -92,3 +93,6 @@ int uname(struct utsname *buf)
 	snprintf(buf->machine, sizeof(buf->machine), "aarch64");
 	return 0;
 }
+
+int getpriority(int which, id_t who) { (void)which; (void)who; return 0; }
+int setpriority(int which, id_t who, int prio) { (void)which; (void)who; (void)prio; errno = EPERM; return -1; }
