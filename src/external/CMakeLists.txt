@@ -349,6 +349,18 @@ endif()
 # FFMPEG
 option(EKA2L1_IOS_ENABLE_FFMPEG "Build FFmpeg audio/video support on iOS" ON)
 if(NOT EKA2L1_IOS OR EKA2L1_IOS_ENABLE_FFMPEG)
+    if (NINTENDO_SWITCH2)
+        # FFmpeg's aarch64 assembly addresses its tables in a way a shared
+        # object (the Switch 2 core) cannot relocate: it is built without
+        # assembly there. The submodule's CMakeLists.txt takes the option here.
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ffmpeg/CMakeLists.txt" FFMPEG_CMAKE)
+        if (NOT FFMPEG_CMAKE MATCHES "NINTENDO_SWITCH2")
+            string(REPLACE "list(APPEND ffmpeg_options \"--extra-cflags="
+                "if(NINTENDO_SWITCH2)\n    list(APPEND ffmpeg_options --disable-asm)\nendif()\nlist(APPEND ffmpeg_options \"--extra-cflags="
+                FFMPEG_CMAKE "${FFMPEG_CMAKE}")
+            file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/ffmpeg/CMakeLists.txt" "${FFMPEG_CMAKE}")
+        endif()
+    endif()
     add_subdirectory(ffmpeg)
     set(EKA2L1_HAVE_FFMPEG ON CACHE INTERNAL "FFmpeg is available for this build" FORCE)
 else()
