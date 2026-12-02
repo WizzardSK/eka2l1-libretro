@@ -1,0 +1,47 @@
+# The Switch 2 (libounce) core, in the buildbot's public libounce image.
+name: switch 2
+
+on:
+  push:
+    branches: [switch2]
+  workflow_dispatch:
+
+jobs:
+  libounce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build
+        run: |
+          docker run --rm --user root -v "$PWD":/src -w /src reallibretroretroarch/libretro-build-libounce-devkitpro bash -c '
+            git config --global --add safe.directory "*"
+            source $DEVKITPRO/switch2vars.sh
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCI=ON -DEKA2L1_SCRIPTING_LUA=OFF \
+              -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/libounce/cmake/Switch2.cmake -DOUNCE_SHARED=ON \
+              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 > cfg.log 2>&1 || { grep -n "CMake Error" -A8 cfg.log | head -60; tail -30 cfg.log; exit 1; }
+            grep -n "NINTENDO_SWITCH2\|CMAKE_SYSTEM_NAME" cfg.log | head
+            ninja -C build -k 0 eka2l1_libretro > make.log 2>&1; rc=$?
+            tail -1 make.log | cut -c1-200; echo "FAILED: $(grep -c "^FAILED" make.log)"
+            grep "^FAILED" make.log | sed "s/.*\/src\///" | cut -c1-160 | head -80
+            grep -E "error:" make.log | sed "s|/src/||" | sort | uniq -c | sort -rn | cut -c1-230 | head -150
+            [ $rc = 0 ] || exit $rc
+            T=$DEVKITPRO/devkitA64/bin/aarch64-none-elf; E=$(find build -name "eka2l1_libretro*" -type f | head -1); echo "core: $E"
+            $T-readelf -dW $E | grep NEEDED
+            for l in $(find $DEVKITPRO/libounce $DEVKITPRO/portlibs/switch2 -name "libounce.so*" -o -name "libstdc++.so*"); do $T-nm -D --defined-only $l 2>/dev/null; done | sed "s/.* //;s/@.*//" | sort -u > have.txt
+            echo "MISSING-BEGIN"; $T-nm -D --undefined-only $E | grep " U " | sed "s/.* //;s/@.*//" | sort -u | comm -23 - have.txt | tee missing.txt; echo "MISSING-END"
+            [ ! -s missing.txt ] || exit 1
+            $DEVKITPRO/tools/bin/elf2nro $E eka2l1_libretro_libounce.nro && ls -la *.nro'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: |
+            cfg.log
+            make.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eka2l1_libretro_libounce
+          path: eka2l1_libretro_libounce.nro
