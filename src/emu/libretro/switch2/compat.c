@@ -109,7 +109,7 @@ uid_t geteuid(void) { return 0; }
 pid_t getppid(void) { return 1; }
 int setuid(uid_t u) { (void)u; return 0; }
 int setgid(gid_t g) { (void)g; return 0; }
-int setgroups(size_t n, const gid_t *l) { (void)n; (void)l; return 0; }
+int setgroups(int n, const gid_t *l) { (void)n; (void)l; return 0; }
 pid_t setsid(void) { errno = EPERM; return -1; }
 int chown(const char *p, uid_t u, gid_t g) { (void)p; (void)u; (void)g; return 0; }
 int fchown(int fd, uid_t u, gid_t g) { (void)fd; (void)u; (void)g; return 0; }

@@ -471,6 +471,14 @@ if (NINTENDO_SWITCH2)
             file(WRITE "${libuv_SOURCE_DIR}/src/unix/core.c" "${UV_CORE_NEW}")
         endif()
     endif()
+    # its loop with the fields posix-poll.c needs (uv/posix.h), as on QNX
+    if (libuv_SOURCE_DIR AND EXISTS "${libuv_SOURCE_DIR}/include/uv/unix.h")
+        file(READ "${libuv_SOURCE_DIR}/include/uv/unix.h" UV_UNIX)
+        string(REPLACE "defined(__QNX__)    || \\\n" "defined(__QNX__)    || defined(__SWITCH2__) || \\\n" UV_UNIX_NEW "${UV_UNIX}")
+        if (NOT UV_UNIX_NEW STREQUAL UV_UNIX)
+            file(WRITE "${libuv_SOURCE_DIR}/include/uv/unix.h" "${UV_UNIX_NEW}")
+        endif()
+    endif()
     # libuv knows no Switch 2: the platform part from its portable files
     # (poll(), clock_gettime, no process title, no file events, getifaddrs);
     # the rest it asks the system for is in src/emu/libretro/switch2/compat.c
