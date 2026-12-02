@@ -86,6 +86,13 @@
 #define EKA2L1_PLATFORM_UNIX 1
 #endif
 
+// Nintendo Switch 2 (libounce, newlib): a POSIX system for EKA2L1's purposes,
+// with what newlib lacks in src/emu/libretro/switch2
+#ifdef __SWITCH2__
+#define EKA2L1_PLATFORM_UNIX 1
+#define EKA2L1_PLATFORM_SWITCH2 1
+#endif
+
 #ifdef __APPLE__
 #define EKA2L1_PLATFORM_DARWIN 1
 

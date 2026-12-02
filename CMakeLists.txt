@@ -174,6 +174,18 @@ else()
     set(ENABLE_DISCORD_RICH_PRESENCE 0)
 endif()
 
+# Nintendo Switch 2 (libounce; NINTENDO_SWITCH2 from its toolchain file): newlib
+# lacks headers and functions EKA2L1 and its libraries use. The shims are in
+# src/emu/libretro/switch2: headers, a header forced into every C and C++
+# source, and their functions (compat.c, in the core).
+if (NINTENDO_SWITCH2)
+    set(EKA2L1_SWITCH2_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/emu/libretro/switch2)
+    include_directories(BEFORE ${EKA2L1_SWITCH2_DIR}/include)
+    add_compile_definitions(__SWITCH2__ _GNU_SOURCE Z_HAVE_UNISTD_H HAVE_FCHDIR=1
+        X_PLATFORM=X_LINUX MBEDTLS_USER_CONFIG_FILE="${EKA2L1_SWITCH2_DIR}/mbedtls_config.h")
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include ${EKA2L1_SWITCH2_DIR}/compat.h>")
+endif()
+
 add_subdirectory(src/patch)
 add_subdirectory(src/external)
 add_subdirectory(src/emu)

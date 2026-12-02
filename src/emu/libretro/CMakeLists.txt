@@ -71,6 +71,10 @@ add_library(eka2l1_libretro SHARED
 target_include_directories(eka2l1_libretro PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
+if (NINTENDO_SWITCH2)
+    target_sources(eka2l1_libretro PRIVATE switch2/compat.c)
+endif()
+
 # GIT_BRANCH / GIT_COMMIT_HASH and the rest come from the generated headers the
 # emulator libraries already carry.
 
