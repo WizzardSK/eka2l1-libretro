@@ -3,7 +3,7 @@ name: switch 2
 
 on:
   push:
-    branches: [switch2]
+    branches: [libretro]
   workflow_dispatch:
 
 jobs:
@@ -28,7 +28,7 @@ jobs:
             grep "^FAILED" make.log | sed "s/.*\/src\///" | cut -c1-160 | head -80
             grep -E "error:" make.log | sed "s|/src/||" | sort | uniq -c | sort -rn | cut -c1-230 | head -150
             [ $rc = 0 ] || exit $rc
-            T=$DEVKITPRO/devkitA64/bin/aarch64-none-elf; E=$(find build -name "eka2l1_libretro*" -type f | head -1); echo "core: $E"
+            T=$DEVKITPRO/devkitA64/bin/aarch64-none-elf; E=build/bin/eka2l1_libretro_libounce.elf; echo "core: $E"
             $T-readelf -dW $E | grep NEEDED
             for l in $(find $DEVKITPRO/libounce $DEVKITPRO/portlibs/switch2 -name "libounce.so*" -o -name "libstdc++.so*"); do $T-nm -D --defined-only $l 2>/dev/null; done | sed "s/.* //;s/@.*//" | sort -u > have.txt
             echo "MISSING-BEGIN"; $T-nm -D --undefined-only $E | grep " U " | sed "s/.* //;s/@.*//" | sort -u | comm -23 - have.txt | tee missing.txt; echo "MISSING-END"

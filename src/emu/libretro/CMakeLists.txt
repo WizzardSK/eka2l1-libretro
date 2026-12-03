@@ -103,9 +103,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 target_compile_definitions(eka2l1_libretro PRIVATE
     EKA2L1_UPSTREAM_COMMIT="${EKA2L1_UPSTREAM_COMMIT}")
 
-# RetroArch's names: eka2l1_libretro_android.so on Android
+# RetroArch's names: eka2l1_libretro_android.so on Android; on the Switch 2
+# an ELF the buildbot turns into eka2l1_libretro_libounce.nro
 if (ANDROID)
     set(EKA2L1_LIBRETRO_NAME eka2l1_libretro_android)
+elseif (NINTENDO_SWITCH2)
+    set(EKA2L1_LIBRETRO_NAME eka2l1_libretro_libounce)
 else()
     set(EKA2L1_LIBRETRO_NAME eka2l1_libretro)
 endif()
@@ -116,6 +119,11 @@ set_target_properties(eka2l1_libretro PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     LIBRARY_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/bin"
     LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/bin")
+if (NINTENDO_SWITCH2)
+    # The SONAME is what RetroArch finds the loaded core by
+    set_target_properties(eka2l1_libretro PROPERTIES SUFFIX ".elf" NO_SONAME ON)
+    target_link_options(eka2l1_libretro PRIVATE "-Wl,-soname,eka2l1_libretro_libounce.nro")
+endif()
 
 # On Linux and Android the core binds its own symbols inside itself: the
 # frontend's libraries do not stand in for them, and FFmpeg's x86 assembly,
@@ -126,7 +134,7 @@ endif()
 
 # And only the libretro API goes out of it: it exported some thirty thousand of its own
 # symbols, which could clash with libraries the frontend loads
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NINTENDO_SWITCH2)
     target_link_options(eka2l1_libretro PRIVATE
         "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/link.T" -Wl,--exclude-libs,ALL)
     set_property(TARGET eka2l1_libretro APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/link.T")

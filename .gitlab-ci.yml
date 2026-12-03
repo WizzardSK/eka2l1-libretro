@@ -56,6 +56,11 @@ include:
   - project: 'libretro-infrastructure/ci-templates'
     file: '/android-cmake.yml'
 
+  ################################## CONSOLES #################################
+  # Nintendo Switch 2 (libounce)
+  - project: 'libretro-infrastructure/ci-templates'
+    file: '/libounce-cmake.yml'
+
 # Stages for building
 stages:
   - build-prepare
@@ -127,3 +132,16 @@ android-arm64-v8a:
     - .core-defs
   variables:
     API_LEVEL: 28
+
+################################### CONSOLES #################################
+# Nintendo Switch 2 (libounce): the template's image has the toolchain, so no
+# .core-deps. dynarmic's code goes into libounce JIT memory
+# (src/emu/libretro/switch2/dynarmic_switch2.patch, applied by CMake), with the
+# dyncom interpreter where the process gets none. allow_failure while it is new.
+libretro-build-libounce-aarch64:
+  allow_failure: true
+  extends:
+    - .libretro-libounce-cmake-aarch64
+    - .core-defs
+  variables:
+    CORE_ARGS: -G Ninja -DCI=ON -DEKA2L1_BUILD_LIBRETRO=ON -DEKA2L1_SCRIPTING_LUA=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5

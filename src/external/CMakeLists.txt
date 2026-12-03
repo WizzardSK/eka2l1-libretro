@@ -235,6 +235,10 @@ if (NOT ARCHITECTURE_ARM32 AND (NOT EKA2L1_IOS OR EKA2L1_IOS_DYNARMIC))
             execute_process(COMMAND git apply -R --check "${EKA2L1_DYNARMIC_PATCH}"
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dynarmic" COMMAND_ERROR_IS_FATAL ANY)
         endif()
+    elseif (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/dynarmic/src/dynarmic/backend/arm64/switch2_code_block.h")
+        # a checkout a Switch 2 build patched before (a CI runner's reused tree)
+        execute_process(COMMAND git apply -R "${CMAKE_SOURCE_DIR}/src/emu/libretro/switch2/dynarmic_switch2.patch"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dynarmic" COMMAND_ERROR_IS_FATAL ANY)
     endif()
     add_subdirectory(dynarmic)
     if (ANDROID)
