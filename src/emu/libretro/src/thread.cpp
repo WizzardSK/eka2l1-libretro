@@ -30,6 +30,10 @@ namespace eka2l1::libretro {
 
         should_quit_.store(false);
         os_thread_done_.store(false);
+        {
+            const std::lock_guard<std::mutex> guard(input_lock_);
+            input_quit_ = false;
+        }
         frame_ready_ = false;
         present_status_ = 0;
         frame_width_.store(0);
@@ -144,6 +148,11 @@ namespace eka2l1::libretro {
         }
 
         os_thread_.reset();
+
+        // Its last event may wait for the kernel lock until the driver's
+        // abort above has let a timer go: joined before the window server
+        // it hands events to goes
+        stop_input_thread();
 
         // The window server goes with the system
         winserv_.store(nullptr);

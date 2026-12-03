@@ -7,12 +7,14 @@
 #include <config/config.h>
 #include <drivers/graphics/backend/emu_window_libretro.h>
 #include <drivers/graphics/graphics.h>
+#include <drivers/input/common.h>
 #include <libretro_audio.h>
 #include <system/devices.h>
 #include <system/epoc.h>
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <functional>
@@ -169,6 +171,20 @@ namespace eka2l1::libretro {
         std::mutex audio_driver_lock_;
 
         std::unique_ptr<std::thread> os_thread_;
+
+        // Input: the frontend's keys and touches go to the window server from
+        // a thread of their own. Handed over on the frontend's thread, they
+        // took the kernel lock there, where the graphics driver runs: a timer
+        // that held that lock and waited for the driver (a screen redraw)
+        // never got it back, and the core froze at a key press.
+        void queue_input(const drivers::input_event &evt);
+        void input_thread_main();
+        void stop_input_thread();
+        std::unique_ptr<std::thread> input_thread_;
+        std::mutex input_lock_;
+        std::condition_variable input_cv_;
+        std::deque<drivers::input_event> input_queue_;
+        bool input_quit_ = false;
 
         std::atomic<bool> should_quit_{false};
         // Set by the OS thread as it returns: shut_down wakes an idle kernel

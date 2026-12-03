@@ -154,7 +154,7 @@ namespace eka2l1::libretro {
         evt.key_.code_ = static_cast<int>(scan_code);
         evt.key_.state_ = pressed ? drivers::key_state::pressed : drivers::key_state::released;
 
-        winserv->queue_input_from_driver(evt);
+        queue_input(evt);
     }
 
     void emulator::touch(const int x, const int y, const int action) {
@@ -173,6 +173,53 @@ namespace eka2l1::libretro {
         evt.mouse_.action_ = static_cast<drivers::mouse_action>(action);
         evt.mouse_.raw_screen_pos_ = false;
 
-        winserv->queue_input_from_driver(evt);
+        queue_input(evt);
+    }
+
+    void emulator::queue_input(const drivers::input_event &evt) {
+        {
+            const std::lock_guard<std::mutex> guard(input_lock_);
+            if (input_quit_) {
+                return;
+            }
+            if (!input_thread_) {
+                input_thread_ = std::make_unique<std::thread>([this]() { input_thread_main(); });
+            }
+            input_queue_.push_back(evt);
+        }
+        input_cv_.notify_one();
+    }
+
+    void emulator::input_thread_main() {
+        std::unique_lock<std::mutex> lock(input_lock_);
+        while (true) {
+            input_cv_.wait(lock, [this]() { return input_quit_ || !input_queue_.empty(); });
+            if (input_quit_) {
+                return;
+            }
+            drivers::input_event evt = input_queue_.front();
+            input_queue_.pop_front();
+
+            // The window server takes the kernel lock: not with input_lock_
+            // held, which the frontend's thread needs to queue the next one
+            lock.unlock();
+            if (window_server *winserv = winserv_.load()) {
+                winserv->queue_input_from_driver(evt);
+            }
+            lock.lock();
+        }
+    }
+
+    void emulator::stop_input_thread() {
+        {
+            const std::lock_guard<std::mutex> guard(input_lock_);
+            input_quit_ = true;
+            input_queue_.clear();
+        }
+        input_cv_.notify_one();
+        if (input_thread_ && input_thread_->joinable()) {
+            input_thread_->join();
+        }
+        input_thread_.reset();
     }
 }

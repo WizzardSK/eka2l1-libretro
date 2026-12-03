@@ -2,6 +2,11 @@
 
 What changed in the libretro core of this fork, newest first. Changes that come with a merge of upstream EKA2L1 are in upstream's own history; a merge is noted here with the upstream version it brought in.
 
+## December 2026
+
+- A key press or touch no longer freezes the core: they reached the window server on RetroArch's thread, which is also the graphics driver's, and took the kernel lock there; a timer that held that lock while it waited for the driver (a screen redraw) waited forever. Input now goes to the window server from a thread of its own.
+- Closing a game no longer crashes RetroArch (a crash that took minutes while the system wrote its core dump, and looked like a freeze): fonts freed after the graphics driver, from the window clients' redraw stores, skip the driver.
+
 ## November 2026
 
 - Merged upstream EKA2L1 up to c1d921acc (480 commits since 11f5b6cd1: the ekalynx ARM recompiler faster, kernel fixes, host and guest paths as types of their own, devices from archives of Nokia flash files, libarchive with a RAR fix). The core follows upstream's path types.
