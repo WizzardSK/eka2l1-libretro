@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,7 +29,6 @@ jobs:
       # older glibc
       - name: Dependencies
         run: |
-          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
           sudo apt-get update
           sudo apt-get -y install build-essential gcc-13 g++-13 ninja-build libc6-dev nasm
           pip install --upgrade cmake
@@ -39,7 +38,7 @@ jobs:
           CC: gcc-13
           CXX: g++-13
         run: |
-          cmake -B build -G Ninja -DCI=ON -DCMAKE_BUILD_TYPE=Release -DEKA2L1_SCRIPTING_LUA=OFF
+          cmake -B build -G Ninja -DCI=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DEKA2L1_SCRIPTING_LUA=OFF
           cmake --build build --parallel 4 --target eka2l1_libretro
 
       - name: Collect
