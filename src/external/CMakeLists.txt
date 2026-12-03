@@ -219,6 +219,23 @@ if (NOT ARCHITECTURE_ARM32 AND (NOT EKA2L1_IOS OR EKA2L1_IOS_DYNARMIC))
     # On iOS, dynarmic is only compiled when EKA2L1_IOS_DYNARMIC is set
     # (simulator default, sideload-only device builds); App Store / TestFlight
     # builds omit it entirely.
+    if (NINTENDO_SWITCH2)
+        # Switch 2: code goes into libounce's JIT memory (written through its
+        # writable view, published per block) instead of an mmap'ed RWX block,
+        # and only the 32-bit frontend Symbian needs
+        set(DYNARMIC_FRONTENDS "A32" CACHE STRING "" FORCE)
+        set(EKA2L1_DYNARMIC_PATCH "${CMAKE_SOURCE_DIR}/src/emu/libretro/switch2/dynarmic_switch2.patch")
+        execute_process(COMMAND git apply --check "${EKA2L1_DYNARMIC_PATCH}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dynarmic" RESULT_VARIABLE EKA2L1_DYNARMIC_PATCH_RC OUTPUT_QUIET ERROR_QUIET)
+        if (EKA2L1_DYNARMIC_PATCH_RC EQUAL 0)
+            execute_process(COMMAND git apply "${EKA2L1_DYNARMIC_PATCH}"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dynarmic" COMMAND_ERROR_IS_FATAL ANY)
+        else()
+            # already applied (a second configure), else a JIT that cannot run there
+            execute_process(COMMAND git apply -R --check "${EKA2L1_DYNARMIC_PATCH}"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dynarmic" COMMAND_ERROR_IS_FATAL ANY)
+        endif()
+    endif()
     add_subdirectory(dynarmic)
     if (ANDROID)
         # Dynarmic's bundled Boost still inherits from std::unary_function.

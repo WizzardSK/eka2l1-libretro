@@ -43,6 +43,10 @@
 
 #include <cpu/12l1r/exclusive_monitor.h>
 
+#if EKA2L1_PLATFORM(SWITCH2)
+#include <switch.h>
+#endif
+
 #if EKA2L1_PLATFORM(IOS) && EKA2L1_IOS_DYNARMIC
 #include <libkern/OSCacheControl.h>
 #include <sys/mman.h>
@@ -50,6 +54,21 @@
 #endif
 
 namespace eka2l1::arm {
+#if EKA2L1_PLATFORM(SWITCH2)
+    // Switch 2: dynarmic's code goes into libounce JIT memory with a writable
+    // view apart from the running one (see switch2/dynarmic_switch2.patch).
+    // A process that gets none runs the interpreter instead of failing later.
+    static bool probe_switch2_jit() {
+        ::Jit jit;
+        if (R_FAILED(jitCreate(&jit, 0x10000))) {
+            return false;
+        }
+        const bool ok = jit.type == JitType_CodeMemory || jit.rw_addr != jit.src_addr;
+        jitClose(&jit);
+        return ok;
+    }
+#endif
+
 #if EKA2L1_PLATFORM(IOS) && EKA2L1_IOS_DYNARMIC
     // Probe whether this process can actually create and run generated code.
     // On a jailed iPhone, mprotect(RW -> RX) on dirty anonymous pages only
@@ -86,6 +105,9 @@ namespace eka2l1::arm {
 #else
         return false;
 #endif
+#elif EKA2L1_PLATFORM(SWITCH2)
+        static const bool available = probe_switch2_jit();
+        return available;
 #elif EKA2L1_ARCH(ARM)
         // 32-bit ARM hosts use 12l1r rather than dynarmic, treat as JIT-capable.
         return true;
@@ -126,6 +148,13 @@ namespace eka2l1::arm {
 #if !EKA2L1_ARCH(ARM)
         if (requested == arm_emulator_type::r12l1) {
             reason = "the 12l1r recompiler needs a 32-bit ARM host";
+            resolved = arm_emulator_type::dyncom;
+        }
+#endif
+
+#if EKA2L1_PLATFORM(SWITCH2)
+        if (requested == arm_emulator_type::dynarmic && !host_can_jit()) {
+            reason = "the process gets no JIT memory";
             resolved = arm_emulator_type::dyncom;
         }
 #endif
