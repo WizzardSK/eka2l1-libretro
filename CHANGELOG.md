@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## December 2026
 
+- N-Gage 2.0: a `.n-gage` game is copied to `E:\n-gage` on the device and the N-Gage application started, which installs it from there as on the phone; the installer for `.sis` packages could not take one, so it failed (issue #2). A `.n-gage` that is a SIS after all is still installed as one.
+- A package whose application has a UID of its own, not the package's (the N-Gage 2.0 application, package 101f978e), starts: the core looked only for an application with the package's UID, found none and left the screen black (issue #2).
 - A key press or touch no longer freezes the core: they reached the window server on RetroArch's thread, which is also the graphics driver's, and took the kernel lock there; a timer that held that lock while it waited for the driver (a screen redraw) waited forever. Input now goes to the window server from a thread of its own.
 - Closing a game no longer crashes RetroArch (a crash that took minutes while the system wrote its core dump, and looked like a freeze): fonts freed after the graphics driver, from the window clients' redraw stores, skip the driver.
 

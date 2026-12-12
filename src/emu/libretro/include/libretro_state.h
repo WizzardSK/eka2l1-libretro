@@ -121,6 +121,7 @@ namespace eka2l1::libretro {
 
     private:
         bool install_package_and_launch(const std::string &path);
+        bool install_ngage2_and_launch(const std::string &path);
         bool launch_uid(std::uint32_t uid);
 
         // What was installed from where, so the same file is not installed

@@ -313,6 +313,21 @@ namespace eka2l1::libretro {
             reg = alserv->get_registration(uid);
         }
         if (!reg) {
+            // A package's UID is not always its application's (the N-Gage 2.0
+            // client's package is 101f978e, issue #2): the application is one
+            // of the package's executables, by its secure ID
+            if (manager::packages *pkgmngr = symsys->get_packages()) {
+                if (package::object *pkg = pkgmngr->package(uid)) {
+                    for (const epoc::uid sid : pkg->sids) {
+                        if ((reg = alserv->get_registration(sid)) != nullptr) {
+                            LOG_INFO(FRONTEND_CMDLINE, "Package {:08x} starts application {:08x}", uid, sid);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!reg) {
             LOG_ERROR(FRONTEND_CMDLINE, "No application registered with UID {:08x}", uid);
             return false;
         }
@@ -329,6 +344,68 @@ namespace eka2l1::libretro {
         }
 
         return launched;
+    }
+
+    // An N-Gage 2.0 game (.n-gage) is not a package the installer takes: the
+    // N-Gage application installs it from E:\n-gage, where the core copies it
+    // before starting the application (issue #2). A .n-gage that is a SIS
+    // after all (UID1 10201a7a, or a SIS v1's UID3 10000419) is installed
+    // as one.
+    static bool is_ngage2_game(const std::string &path) {
+        if (lowercase_extension(path) != ".n-gage")
+            return false;
+        std::uint32_t uids[3] = {};
+        if (is_uri(path)) {
+            if (!libretro_vfs)
+                return true;
+            retro_vfs_file_handle *handle = libretro_vfs->open(path.c_str(), RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+            if (!handle)
+                return true;
+            libretro_vfs->read(handle, uids, sizeof(uids));
+            libretro_vfs->close(handle);
+        } else {
+            std::ifstream file(path, std::ios::binary);
+            file.read(reinterpret_cast<char *>(uids), sizeof(uids));
+        }
+        return uids[0] != 0x10201A7A && uids[2] != 0x10000419;
+    }
+
+    // The N-Gage 2.0 application ("N-Gage", the 2.0 client)
+    static constexpr std::uint32_t ngage2_app_uid = 0x20003B78;
+
+    bool emulator::install_ngage2_and_launch(const std::string &path) {
+        const std::string name = eka2l1::filename(path);
+        if (name.empty() || name.find_first_of("<>:\"/\\|*?") != std::string::npos) {
+            // Symbian's file server refuses these in a file name: the N-Gage
+            // application would not find the file
+            LOG_ERROR(FRONTEND_CMDLINE, "{}: rename it without < > : \" / \\ | * ?, the N-Gage application cannot read such a name", name);
+            return false;
+        }
+        const eka2l1::host_path drive = symsys->get_device_drive_path(drive_e);
+        if (drive.empty()) {
+            LOG_ERROR(FRONTEND_CMDLINE, "No device, so no drive E to put {} on", name);
+            return false;
+        }
+        const std::string dir = eka2l1::add_path(drive.utf8(), "n-gage/");
+        eka2l1::common::create_directories(eka2l1::host_path{ dir });
+        const std::string dest = eka2l1::add_path(dir, name);
+        std::error_code ec;
+        const std::uintmax_t size = content_size(path);
+        if (!fs::exists(dest, ec) || fs::file_size(dest, ec) != size) {
+            const bool copied = is_uri(path) ? copy_from_vfs(path, dest)
+                                             : fs::copy_file(path, dest, fs::copy_options::overwrite_existing, ec);
+            if (!copied) {
+                LOG_ERROR(FRONTEND_CMDLINE, "Could not copy {} to drive E", name);
+                fs::remove(dest, ec);
+                return false;
+            }
+            LOG_INFO(FRONTEND_CMDLINE, "N-Gage 2.0 game {} copied to E:\\n-gage, for the N-Gage application to install", name);
+        }
+        if (!launch_uid(ngage2_app_uid)) {
+            LOG_ERROR(FRONTEND_CMDLINE, "The N-Gage 2.0 application is not installed: load its .sis first, then the game");
+            return false;
+        }
+        return true;
     }
 
     bool emulator::install_package_and_launch(const std::string &path) {
@@ -465,6 +542,9 @@ namespace eka2l1::libretro {
             return launch_uid(uid);
         }
 
+        if (is_ngage2_game(path)) {
+            return install_ngage2_and_launch(path);
+        }
         if (is_package(path)) {
             return install_package_and_launch(path);
         }

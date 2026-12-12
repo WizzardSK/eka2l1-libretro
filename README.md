@@ -37,7 +37,8 @@ The number keys are also on the keyboard (the number row and the keypad, with ke
 
 ## Content
 
-- `.n-gage`, `.sis`, `.sisx`: the core installs the package onto the device and launches it.
+- `.sis`, `.sisx`: the core installs the package onto the device and launches it.
+- `.n-gage` (N-Gage 2.0): the core copies the game to `E:\n-gage` and starts the N-Gage application, which installs it; the application (the N-Gage 2.0 client `.sis`) has to be loaded once before, on an S60 3rd Edition device.
 - `.zip`, `.7z`, `.rar` or a folder: a classic N-Gage game card, the contents of its MMC (`system/apps/<game>/<game>.app` and the rest, as in the No-Intro set). The core copies it onto drive E before the phone boots and launches the game. Original cards carry a copy protection EKA2L1 does not get past; cracked dumps run.
 - `.eka2l1`: a small text file naming an application that is installed already, as `uid: 0x<application UID>`.
 
