@@ -15,7 +15,7 @@ The core needs a device made from a firmware dump of a Symbian phone or an N-Gag
 - Put the firmware (an RPKG, or a ROM with its ROFS images) into RetroArch's system directory, under `system/eka2l1/firmware/`. The core installs it the first time it starts.
 - Nothing else has to be copied: the emulator's own data files (its shaders, MIDI sound banks and patch libraries) are inside the core, which writes them to `system/eka2l1/resources/` and `system/eka2l1/patch/` when it starts.
 
-When more than one device is installed, the core option "Device" chooses which one to run on; it is read when the core starts.
+When more than one device is installed, the core option "Device" chooses which one to run on; it is read when the core starts. Its default, Automatic, picks the device from the content: N-Gage 1.0 game cards and old `.sis` packages (Symbian 6 to 8) run on an EKA1 device, the N-Gage first, and N-Gage 2.0 `.n-gage` games and `.sisx` packages (Symbian 9) on an S60 3rd Edition device.
 
 ## Controls
 

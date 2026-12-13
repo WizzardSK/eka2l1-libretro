@@ -131,16 +131,20 @@ namespace {
         return name;
     }
 
+    // Device is Automatic (or names no installed device)
+    bool device_automatic = true;
+
     std::size_t choose_device(const std::vector<eka2l1::device> &devices) {
         if (!env_cb || devices.empty())
             return 0;
 
         // Kept: the frontend holds on to the pointers
         static std::string description;
-        description = "Device (Restart Required); ";
+        // Automatic (issue #4): the device the content's platform runs on,
+        // picked when it is loaded (pick_device_for)
+        description = "Device (Restart Required); Automatic";
         for (std::size_t i = 0; i < devices.size(); i++) {
-            if (i != 0)
-                description += '|';
+            description += '|';
             description += device_name(devices[i]);
         }
 
@@ -152,10 +156,13 @@ namespace {
         env_cb(RETRO_ENVIRONMENT_SET_VARIABLES, variables);
 
         retro_variable var{ DEVICE_OPTION, nullptr };
+        device_automatic = true;
         if (env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {
             for (std::size_t i = 0; i < devices.size(); i++) {
-                if (device_name(devices[i]) == var.value)
+                if (device_name(devices[i]) == var.value) {
+                    device_automatic = false;
                     return i;
+                }
             }
         }
 
@@ -756,6 +763,9 @@ namespace {
         }
 
         eka2l1::drivers::graphics::gl_context_libretro::set_proc_address_getter(hw_render.get_proc_address);
+
+        if (device_automatic)
+            emu.pick_device_for(content_path);
 
         // Loaded by the emulator's OS thread, once the system is up
         emu.queue_content(content_path);
