@@ -157,7 +157,7 @@ namespace eka2l1::libretro {
         queue_input(evt);
     }
 
-    void emulator::touch(const int x, const int y, const int action) {
+    void emulator::touch(const int x, const int y, const int action, const unsigned finger) {
         window_server *winserv = winserv_.load();
         if (!winserv) {
             return;
@@ -168,7 +168,7 @@ namespace eka2l1::libretro {
         evt.mouse_.pos_x_ = x;
         evt.mouse_.pos_y_ = y;
         evt.mouse_.pos_z_ = 0;
-        evt.mouse_.mouse_id = 0;
+        evt.mouse_.mouse_id = finger;
         evt.mouse_.button_ = drivers::mouse_button::mouse_button_left;
         evt.mouse_.action_ = static_cast<drivers::mouse_action>(action);
         evt.mouse_.raw_screen_pos_ = false;

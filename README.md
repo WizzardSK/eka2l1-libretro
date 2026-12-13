@@ -35,6 +35,8 @@ When more than one device is installed, the core option "Device" chooses which o
 
 The number keys are also on the keyboard (the number row and the keypad, with keypad `*` and `/` for `*` and `#`). The frontend's pointer - the mouse, or a touch screen - is the phone's touch screen.
 
+Games played by touch alone can be played on a pad with the core option Touch Mapping: set it to Bind, tap a point of the screen (with the mouse or a touch screen), then press the button that is to touch there, or move the left stick to have it drag a finger around that point (an on-screen pad); Touch Stick Radius says how far. A button pressed in Bind without a tap first is a key again. Set it back to On to play. The points are kept per game in `saves/eka2l1/touch/`.
+
 ## Content
 
 - `.sis`, `.sisx`: the core installs the package onto the device and launches it.

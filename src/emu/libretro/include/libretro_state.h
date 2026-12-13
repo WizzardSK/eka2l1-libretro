@@ -106,7 +106,9 @@ namespace eka2l1::libretro {
 
         // The touch screen, in pixels of the frame. `action` is a
         // drivers::mouse_action: press, repeat (moved while down) or release.
-        void touch(const int x, const int y, const int action);
+        // `finger`: which of the screen's pointers (0 to 7), for touches at
+        // once.
+        void touch(const int x, const int y, const int action, const unsigned finger = 0);
 
         // One frame of audio for the frontend: `frames` stereo frames at
         // audio_driver_libretro::OUTPUT_RATE. Silence until the emulator's

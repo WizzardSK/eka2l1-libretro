@@ -4,12 +4,18 @@
  * screen. The emulator itself is in the files beside this one.
  */
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 
 #include <common/configure.h>
+#include <common/fileutils.h>
 #include <common/log.h>
+#include <common/path.h>
 
 #include <spdlog/sinks/base_sink.h>
 
@@ -106,6 +112,15 @@ namespace {
     // there (retro_init) and names them as the standalone's list does.
     constexpr const char *DEVICE_OPTION = "eka2l1_device";
 
+    // Touch Mapping (issue #3): pad buttons that touch a point of the screen,
+    // and the left stick as a finger dragged around a point, for games played
+    // by touch alone. Bind: the game gets no input; a tap picks a point, and
+    // the button pressed next touches there (the left stick, moved, is
+    // centred there); a button pressed with no tap first loses its point.
+    // Kept per game in the save directory.
+    constexpr const char *TOUCH_MAP_OPTION = "eka2l1_touch_map";
+    constexpr const char *TOUCH_STICK_OPTION = "eka2l1_touch_stick_radius";
+
     std::string device_name(const eka2l1::device &dvc) {
         std::string name = dvc.model + " (" + dvc.firmware_code + ")";
         for (char &c : name) {
@@ -129,9 +144,11 @@ namespace {
             description += device_name(devices[i]);
         }
 
-        static retro_variable variables[2];
+        static retro_variable variables[4];
         variables[0] = { DEVICE_OPTION, description.c_str() };
-        variables[1] = { nullptr, nullptr };
+        variables[1] = { TOUCH_MAP_OPTION, "Touch Mapping (pad to touch screen); On|Bind|Off" };
+        variables[2] = { TOUCH_STICK_OPTION, "Touch Stick Radius (% of screen height); 15|10|20|25|30|40" };
+        variables[3] = { nullptr, nullptr };
         env_cb(RETRO_ENVIRONMENT_SET_VARIABLES, variables);
 
         retro_variable var{ DEVICE_OPTION, nullptr };
@@ -202,17 +219,321 @@ namespace {
     int touch_x = 0;
     int touch_y = 0;
 
+    void forget_touch_map();
+
     void release_input() {
         std::memset(key_down, 0, sizeof(key_down));
         touch_down = false;
+        forget_touch_map();
+    }
+
+    void release_touch_map();
+
+    // What the game holds - keys, the pointer, mapped touches - let go of
+    void release_input_to_game() {
+        for (std::size_t code = 0; code < SCAN_CODES; code++) {
+            if (key_down[code]) {
+                key_down[code] = false;
+                emu.key(static_cast<std::uint32_t>(code), false);
+            }
+        }
+        if (touch_down)
+            emu.touch(touch_x, touch_y, eka2l1::drivers::mouse_action_release);
+        touch_down = false;
+        release_touch_map();
+    }
+
+    // The pointers: 0 the frontend's, 1 the stick's, 2 on the buttons'
+    constexpr unsigned STICK_FINGER = 1;
+    constexpr unsigned FIRST_BUTTON_FINGER = 2;
+    constexpr unsigned FINGERS = 8;
+    constexpr unsigned PAD_BUTTONS = 16;
+
+    struct touch_point {
+        bool set = false;
+        float x = 0, y = 0;     // of the frame, 0 to 1
+    };
+
+    enum class touch_mode { on, bind, off };
+
+    struct {
+        touch_mode mode = touch_mode::on;
+        float stick_radius = 0.15f;
+        touch_point buttons[PAD_BUTTONS];
+        touch_point stick;
+        std::string file;
+        bool loaded = false;
+
+        // Down: which finger each button touches with (0: none)
+        unsigned button_finger[PAD_BUTTONS] = {};
+        bool stick_down = false;
+        int stick_x = 0, stick_y = 0;
+
+        // Bind mode
+        bool picked = false;
+        float pick_x = 0, pick_y = 0;
+        bool bind_buttons_down[PAD_BUTTONS] = {};
+        bool bind_stick_moved = false;
+        bool bind_pointer_down = false;
+    } touch_map;
+
+    const char *const PAD_BUTTON_NAMES[PAD_BUTTONS] = {
+        "B", "Y", "Select", "Start", "Up", "Down", "Left", "Right",
+        "A", "X", "L", "R", "L2", "R2", "L3", "R3"
+    };
+
+    void notify(const std::string &text) {
+        if (!env_cb)
+            return;
+        retro_message msg{ text.c_str(), 180 };
+        env_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &msg);
+    }
+
+    std::string touch_map_file() {
+        const char *save_dir = nullptr;
+        if (!env_cb || !env_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save_dir) || !save_dir)
+            return {};
+        std::string name = content_path;
+        const std::size_t slash = name.find_last_of("/\\");
+        if (slash != std::string::npos)
+            name = name.substr(slash + 1);
+        const std::size_t dot = name.find_last_of('.');
+        if (dot != std::string::npos && dot != 0)
+            name = name.substr(0, dot);
+        return std::string(save_dir) + "/eka2l1/touch/" + name + ".txt";
+    }
+
+    // Lines "button <RetroPad id> <x> <y>" and "stick <x> <y>"
+    void load_touch_map() {
+        touch_map.loaded = true;
+        touch_map.file = touch_map_file();
+        for (touch_point &p : touch_map.buttons)
+            p = {};
+        touch_map.stick = {};
+        if (touch_map.file.empty())
+            return;
+        std::ifstream in(touch_map.file);
+        std::string line;
+        while (std::getline(in, line)) {
+            std::istringstream words(line);
+            std::string what;
+            words >> what;
+            touch_point p;
+            if (what == "button") {
+                unsigned id = PAD_BUTTONS;
+                if ((words >> id >> p.x >> p.y) && (id < PAD_BUTTONS)) {
+                    p.set = true;
+                    touch_map.buttons[id] = p;
+                }
+            } else if ((what == "stick") && (words >> p.x >> p.y)) {
+                p.set = true;
+                touch_map.stick = p;
+            }
+        }
+    }
+
+    void save_touch_map() {
+        if (touch_map.file.empty())
+            return;
+        eka2l1::common::create_directories(eka2l1::host_path{ eka2l1::file_directory(touch_map.file) });
+        std::ofstream out(touch_map.file, std::ios::trunc);
+        for (unsigned id = 0; id < PAD_BUTTONS; id++) {
+            if (touch_map.buttons[id].set)
+                out << "button " << id << ' ' << touch_map.buttons[id].x << ' ' << touch_map.buttons[id].y << '\n';
+        }
+        if (touch_map.stick.set)
+            out << "stick " << touch_map.stick.x << ' ' << touch_map.stick.y << '\n';
+    }
+
+    void read_touch_options() {
+        if (!env_cb)
+            return;
+        retro_variable var{ TOUCH_MAP_OPTION, nullptr };
+        if (env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) {
+            const touch_mode mode = !std::strcmp(var.value, "Bind") ? touch_mode::bind : !std::strcmp(var.value, "Off") ? touch_mode::off : touch_mode::on;
+            if ((mode == touch_mode::bind) && (touch_map.mode != touch_mode::bind))
+                notify("Touch Mapping: tap a point, then press a button or move the left stick. A button pressed without a tap loses its point.");
+            touch_map.mode = mode;
+        }
+        var = { TOUCH_STICK_OPTION, nullptr };
+        if (env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+            touch_map.stick_radius = static_cast<float>(std::atoi(var.value)) / 100.0f;
+    }
+
+    // The emulator is gone or another game comes: nothing is held, and the
+    // map is read again
+    void forget_touch_map() {
+        for (unsigned &finger : touch_map.button_finger)
+            finger = 0;
+        touch_map.stick_down = false;
+        touch_map.loaded = false;
+    }
+
+    int frame_x(const float x) { return static_cast<int>(std::lround(x * static_cast<float>(frame_width))); }
+    int frame_y(const float y) { return static_cast<int>(std::lround(y * static_cast<float>(frame_height))); }
+
+    void release_touch_map() {
+        for (unsigned id = 0; id < PAD_BUTTONS; id++) {
+            if (touch_map.button_finger[id]) {
+                const touch_point &p = touch_map.buttons[id];
+                emu.touch(frame_x(p.x), frame_y(p.y), eka2l1::drivers::mouse_action_release, touch_map.button_finger[id]);
+                touch_map.button_finger[id] = 0;
+            }
+        }
+        if (touch_map.stick_down) {
+            emu.touch(touch_map.stick_x, touch_map.stick_y, eka2l1::drivers::mouse_action_release, STICK_FINGER);
+            touch_map.stick_down = false;
+        }
+    }
+
+    float stick_axis(const unsigned axis) {
+        return static_cast<float>(input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, axis)) / 32768.0f;
+    }
+
+    // Bind mode: nothing reaches the game
+    void bind_touch_map(const bool tapped, const int tap_x, const int tap_y) {
+        if (tapped) {
+            touch_map.picked = true;
+            touch_map.pick_x = static_cast<float>(tap_x) / static_cast<float>(frame_width);
+            touch_map.pick_y = static_cast<float>(tap_y) / static_cast<float>(frame_height);
+        }
+        for (unsigned id = 0; id < PAD_BUTTONS; id++) {
+            const bool down = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, id) != 0;
+            if (down && !touch_map.bind_buttons_down[id]) {
+                touch_point &p = touch_map.buttons[id];
+                if (touch_map.picked) {
+                    p = { true, touch_map.pick_x, touch_map.pick_y };
+                    notify(std::string("Touch Mapping: ") + PAD_BUTTON_NAMES[id] + " touches the point tapped");
+                } else if (p.set) {
+                    p = {};
+                    notify(std::string("Touch Mapping: ") + PAD_BUTTON_NAMES[id] + " is a key again");
+                }
+                touch_map.picked = false;
+                save_touch_map();
+            }
+            touch_map.bind_buttons_down[id] = down;
+        }
+        const float sx = stick_axis(RETRO_DEVICE_ID_ANALOG_X), sy = stick_axis(RETRO_DEVICE_ID_ANALOG_Y);
+        const bool moved = std::hypot(sx, sy) > 0.5f;
+        if (moved && !touch_map.bind_stick_moved) {
+            if (touch_map.picked) {
+                touch_map.stick = { true, touch_map.pick_x, touch_map.pick_y };
+                notify("Touch Mapping: the left stick drags a finger around the point tapped");
+            } else if (touch_map.stick.set) {
+                touch_map.stick = {};
+                notify("Touch Mapping: the left stick does nothing again");
+            }
+            touch_map.picked = false;
+            save_touch_map();
+        }
+        touch_map.bind_stick_moved = moved;
+    }
+
+    // Returns which RetroPad buttons touch, so they are no key
+    std::uint32_t play_touch_map() {
+        std::uint32_t touching = 0;
+        unsigned used = 0;
+        for (unsigned id = 0; id < PAD_BUTTONS; id++) {
+            if (touch_map.button_finger[id])
+                used |= 1u << touch_map.button_finger[id];
+        }
+        for (unsigned id = 0; id < PAD_BUTTONS; id++) {
+            const touch_point &p = touch_map.buttons[id];
+            if (!p.set)
+                continue;
+            touching |= 1u << id;
+            const bool down = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, id) != 0;
+            unsigned &finger = touch_map.button_finger[id];
+            if (down && !finger) {
+                for (unsigned f = FIRST_BUTTON_FINGER; f < FINGERS; f++) {
+                    if (!(used & (1u << f))) {
+                        finger = f;
+                        used |= 1u << f;
+                        emu.touch(frame_x(p.x), frame_y(p.y), eka2l1::drivers::mouse_action_press, finger);
+                        break;
+                    }
+                }
+            } else if (!down && finger) {
+                emu.touch(frame_x(p.x), frame_y(p.y), eka2l1::drivers::mouse_action_release, finger);
+                used &= ~(1u << finger);
+                finger = 0;
+            }
+        }
+
+        if (touch_map.stick.set) {
+            const float sx = stick_axis(RETRO_DEVICE_ID_ANALOG_X), sy = stick_axis(RETRO_DEVICE_ID_ANALOG_Y);
+            const float length = std::hypot(sx, sy);
+            const int cx = frame_x(touch_map.stick.x), cy = frame_y(touch_map.stick.y);
+            if (length > 0.2f) {
+                // From the dead zone's edge out to the full radius
+                const float scale = std::min(1.0f, (length - 0.2f) / 0.8f) * touch_map.stick_radius * static_cast<float>(frame_height) / length;
+                const int x = std::clamp(cx + static_cast<int>(std::lround(sx * scale)), 0, static_cast<int>(frame_width) - 1);
+                const int y = std::clamp(cy + static_cast<int>(std::lround(sy * scale)), 0, static_cast<int>(frame_height) - 1);
+                if (!touch_map.stick_down) {
+                    // Down at the centre first, where the game's pad takes it
+                    emu.touch(cx, cy, eka2l1::drivers::mouse_action_press, STICK_FINGER);
+                    touch_map.stick_down = true;
+                    touch_map.stick_x = cx;
+                    touch_map.stick_y = cy;
+                } else if ((x != touch_map.stick_x) || (y != touch_map.stick_y)) {
+                    emu.touch(x, y, eka2l1::drivers::mouse_action_repeat, STICK_FINGER);
+                    touch_map.stick_x = x;
+                    touch_map.stick_y = y;
+                }
+            } else if (touch_map.stick_down) {
+                emu.touch(touch_map.stick_x, touch_map.stick_y, eka2l1::drivers::mouse_action_release, STICK_FINGER);
+                touch_map.stick_down = false;
+            }
+        }
+        return touching;
     }
 
     void update_input() {
         if (!input_state_cb)
             return;
 
+        bool updated = false;
+        if (!touch_map.loaded || (env_cb && env_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)) {
+            const touch_mode was = touch_map.mode;
+            read_touch_options();
+            if (!touch_map.loaded)
+                load_touch_map();
+            if ((touch_map.mode == touch_mode::bind) && (was != touch_mode::bind)) {
+                // Whatever the game holds is let go of, and it gets nothing
+                // until the mapping is done
+                release_input_to_game();
+                touch_map.picked = false;
+                touch_map.bind_pointer_down = true;     // no tap from a held pointer
+                for (unsigned id = 0; id < PAD_BUTTONS; id++)
+                    touch_map.bind_buttons_down[id] = true;
+                touch_map.bind_stick_moved = true;
+            } else if (touch_map.mode != was) {
+                release_touch_map();
+            }
+        }
+
+        // The frontend's pointer, in pixels of the frame
+        const bool pressed = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) != 0;
+        int x = touch_x, y = touch_y;
+        if (pressed) {
+            const int raw_x = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
+            const int raw_y = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
+            x = (raw_x + 0x7fff) * static_cast<int>(frame_width) / 0xffff;
+            y = (raw_y + 0x7fff) * static_cast<int>(frame_height) / 0xffff;
+        }
+
+        if (touch_map.mode == touch_mode::bind) {
+            bind_touch_map(pressed && !touch_map.bind_pointer_down, x, y);
+            touch_map.bind_pointer_down = pressed;
+            return;
+        }
+
+        const std::uint32_t touching = (touch_map.mode == touch_mode::on) ? play_touch_map() : 0;
+
         bool now_down[SCAN_CODES] = {};
         for (const key_binding &binding : KEY_BINDINGS) {
+            if ((binding.device == RETRO_DEVICE_JOYPAD) && (touching & (1u << binding.id)))
+                continue;
             if (input_state_cb(0, binding.device, 0, binding.id))
                 now_down[binding.scan_code] = true;
         }
@@ -226,13 +547,7 @@ namespace {
 
         // The touch screen: the frontend's pointer, which is its mouse and
         // its touch screen both, over the picture
-        const bool pressed = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) != 0;
         if (pressed) {
-            const int raw_x = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
-            const int raw_y = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
-            const int x = (raw_x + 0x7fff) * static_cast<int>(frame_width) / 0xffff;
-            const int y = (raw_y + 0x7fff) * static_cast<int>(frame_height) / 0xffff;
-
             if (!touch_down) {
                 emu.touch(x, y, eka2l1::drivers::mouse_action_press);
             } else if ((x != touch_x) || (y != touch_y)) {
@@ -265,6 +580,8 @@ namespace {
             { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3, "End Key (Red)" },
             { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Call Key (Green)" },
             { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Clear Key (C)" },
+            { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Touch Stick X (Touch Mapping)" },
+            { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Touch Stick Y (Touch Mapping)" },
             { 0, 0, 0, 0, nullptr }
         };
         if (env_cb)
