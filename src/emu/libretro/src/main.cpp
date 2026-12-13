@@ -110,7 +110,10 @@ namespace {
     // The device to run on, of those installed. They are only known once the
     // emulator has read its device list, so the option is published from
     // there (retro_init) and names them as the standalone's list does.
-    constexpr const char *DEVICE_OPTION = "eka2l1_device";
+    // (a key of its own since Automatic: RetroArch had written the first
+    // device, the old default, into every options file, which would have
+    // kept Automatic from anyone who never chose one)
+    constexpr const char *DEVICE_OPTION = "eka2l1_device_choice";
 
     // Touch Mapping (issue #3): pad buttons that touch a point of the screen,
     // and the left stick as a finger dragged around a point, for games played
