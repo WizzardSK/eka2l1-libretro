@@ -528,6 +528,101 @@ namespace eka2l1::libretro {
         return true;
     }
 
+    namespace {
+        // The first three words of a file: a SIS's UIDs
+        bool read_uids(const std::string &path, std::uint32_t (&uids)[3]) {
+            if (is_uri(path)) {
+                if (!libretro_vfs)
+                    return false;
+                retro_vfs_file_handle *handle = libretro_vfs->open(path.c_str(), RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+                if (!handle)
+                    return false;
+                const std::int64_t got = libretro_vfs->read(handle, uids, sizeof(uids));
+                libretro_vfs->close(handle);
+                return got == static_cast<std::int64_t>(sizeof(uids));
+            }
+            std::ifstream file(path, std::ios::binary);
+            return static_cast<bool>(file.read(reinterpret_cast<char *>(uids), sizeof(uids)));
+        }
+
+        enum class content_platform { unknown, eka1, s60v3 };
+
+        content_platform platform_of(const std::string &path) {
+            if (is_ngage2_game(path))
+                return content_platform::s60v3;
+            if (is_package(path)) {
+                std::uint32_t uids[3] = {};
+                if (!read_uids(path, uids))
+                    return content_platform::unknown;
+                // SISX (Symbian 9) begins with 10201a7a; a SIS v1's third UID
+                // is 10000419
+                if (uids[0] == 0x10201A7A)
+                    return content_platform::s60v3;
+                if (uids[2] == 0x10000419)
+                    return content_platform::eka1;
+                return content_platform::unknown;
+            }
+            if (!is_uri(path) && is_game_card(path))
+                return content_platform::eka1;
+            return content_platform::unknown;
+        }
+
+        int device_score(const device &dvc, content_platform want) {
+            if (want == content_platform::eka1) {
+                if (!is_epocver_eka1(dvc.ver))
+                    return 0;
+                int score = (dvc.ver == epocver::epoc6) ? 2 : 1;
+                if (dvc.model.find("N-Gage") != std::string::npos)
+                    score += 1;
+                return score;
+            }
+            switch (dvc.ver) {
+            case epocver::epoc93fp1:
+                return 3;
+            case epocver::epoc91:
+            case epocver::epoc93fp2:
+                return 2;
+            case epocver::epoc94:
+            case epocver::epoc95:
+            case epocver::epoc10:
+                return 1;
+            default:
+                return 0;
+            }
+        }
+    }
+
+    void emulator::pick_device_for(const std::string &path) {
+        if (!symsys)
+            return;
+        const content_platform want = platform_of(path);
+        if (want == content_platform::unknown)
+            return;
+        device_manager *dvcmngr = symsys->get_device_manager();
+        const auto &devices = dvcmngr->get_devices();
+        const device *current = dvcmngr->get_current();
+        int best_score = 0;
+        std::size_t best = 0;
+        for (std::size_t i = 0; i < devices.size(); i++) {
+            const int score = device_score(devices[i], want);
+            if (score > best_score) {
+                best_score = score;
+                best = i;
+            }
+        }
+        if (best_score == 0) {
+            LOG_WARN(FRONTEND_CMDLINE, "Device Automatic: no installed device runs {} content, keeping the current one",
+                (want == content_platform::eka1) ? "N-Gage 1.0 / Symbian 6-8" : "S60v3 / Symbian 9");
+            return;
+        }
+        if (current && (device_score(*current, want) == best_score))
+            return;
+        if (symsys->set_device(static_cast<std::uint8_t>(best))) {
+            conf.device = static_cast<int>(best);
+            LOG_INFO(FRONTEND_CMDLINE, "Device Automatic: {} ({})", devices[best].model, devices[best].firmware_code);
+        }
+    }
+
     bool emulator::load_content(const std::string &path) {
         if (!symsys) {
             return false;

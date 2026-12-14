@@ -68,6 +68,14 @@ namespace eka2l1::libretro {
         // and not a path to "the game".
         bool load_content(const std::string &path);
 
+        // Device Automatic (issue #4): switches to the installed device the
+        // content's platform runs on - an N-Gage 1.0 game card or an old SIS
+        // (Symbian 6 to 8, EKA1) to an EKA1 device, the N-Gage first; an
+        // N-Gage 2.0 game or a SISX (Symbian 9) to an S60v3 one, Feature
+        // Pack 1 first. Before start; a shortcut, or content of no platform
+        // known, keeps the device there is.
+        void pick_device_for(const std::string &path);
+
         // Start the emulator: its graphics driver, on the calling thread - the
         // frontend's, where its GL context is current, the only thread GL may
         // be used from - and its Symbian OS thread. The OS thread is not
