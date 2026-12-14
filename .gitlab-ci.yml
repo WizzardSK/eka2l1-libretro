@@ -25,6 +25,7 @@
     GIT_SUBMODULE_STRATEGY: recursive
 
 # The buildbot's images predate C++20, so both jobs bring their own compiler.
+# FFmpeg's configure needs the zlib headers (zlib1g-dev).
 # Overriding before_script drops the template's NUMPROC, hence the re-export.
 .core-deps:
   image: ubuntu:22.04
@@ -33,7 +34,7 @@
     - 'export NUMPROC=$((NUMPROC > 0 ? NUMPROC : 1))'
     - apt-get update -qq
     - DEBIAN_FRONTEND=noninteractive apt-get install -yqq
-        build-essential cmake ninja-build git ca-certificates
+        build-essential cmake ninja-build git ca-certificates zlib1g-dev
 
 include:
   ################################## DESKTOP ##################################
