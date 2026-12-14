@@ -30,7 +30,7 @@
   image: ubuntu:22.04
   before_script:
     - export NUMPROC=$(($(nproc)/5))
-    - export NUMPROC=$((NUMPROC > 0 ? NUMPROC : 1))
+    - 'export NUMPROC=$((NUMPROC > 0 ? NUMPROC : 1))'
     - apt-get update -qq
     - DEBIAN_FRONTEND=noninteractive apt-get install -yqq
         build-essential cmake ninja-build git ca-certificates
