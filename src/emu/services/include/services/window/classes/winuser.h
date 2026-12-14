@@ -105,6 +105,7 @@ namespace eka2l1::epoc {
         std::uint64_t fps_count_;
 
         bool in_visibility_delay_report_;
+        std::uint64_t visibility_report_id_ = 0;
 
         // NOTE: If you ever want to access this and call a function that can directly affect this list elements, copy it first
         std::vector<dsa*> directs_;
@@ -130,6 +131,10 @@ namespace eka2l1::epoc {
         virtual void handle_extent_changed(const eka2l1::vec2 &new_size, const eka2l1::vec2 &new_pos) = 0;
         virtual void add_draw_command(gdi_store_command &command);
         virtual void prepare_for_draw() {}
+
+        void snapshot_state(kernel::state_archive &ar) override;
+        // Host pictures of the content are from before the snapshot was loaded.
+        virtual void on_snapshot_restored() {}
 
         void attach_surface(const std::shared_ptr<window_surface> &surface, const surface_configuration &config, bool direct = false);
         void detach_surface(const std::shared_ptr<window_surface> &surface);
@@ -285,6 +290,9 @@ namespace eka2l1::epoc {
 
         void add_draw_command(gdi_store_command &command) override;
         void prepare_for_draw() override;
+
+        void snapshot_state(kernel::state_archive &ar) override;
+        void on_snapshot_restored() override;
     };
 
     struct redraw_msg_canvas : public canvas_base {
@@ -311,6 +319,7 @@ namespace eka2l1::epoc {
         void invalidate(const eka2l1::rect &irect);
         void on_activate() override;
         void requeue_pending_redraw() override;
+        void snapshot_state(kernel::state_archive &ar) override;
         void handle_extent_changed(const eka2l1::vec2 &new_size, const eka2l1::vec2 &new_pos) override;
         void add_draw_command(gdi_store_command &command) override;
         bool scroll(eka2l1::rect clip_space, const eka2l1::vec2 offset, eka2l1::rect source_rect) override;

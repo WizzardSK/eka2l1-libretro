@@ -279,6 +279,7 @@ namespace eka2l1::kernel {
         bool unregister_uid_type_change_callback(const std::size_t handle);
 
         kernel_obj_ptr get_object(const std::uint32_t handle);
+        int close_handle(const std::uint32_t handle);
 
         void *get_ptr_on_addr_space(address addr);
 
@@ -422,6 +423,8 @@ namespace eka2l1::kernel {
         }
 
         void do_state(common::chunkyseri &seri) override;
+        void snapshot_state(state_archive &ar) override;
+        void snapshot_shape(std::vector<std::uint64_t> &shape) const override;
 
         common::roundabout &get_thread_list() {
             return thread_list;

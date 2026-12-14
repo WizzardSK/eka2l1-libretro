@@ -23,6 +23,8 @@
 #include <common/sync.h>
 #include <common/time.h>
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -47,6 +49,7 @@ namespace eka2l1 {
     struct event_type {
         timed_callback callback;
         std::string name;
+        bool in_snapshot;
     };
 
     struct event {
@@ -80,6 +83,9 @@ namespace eka2l1 {
 
         std::atomic<bool> should_stop_;
         std::atomic<bool> should_paused_;
+
+        bool callback_running_;
+        std::condition_variable callback_done_;
 
         common::high_resolution_timer_period_guard res_guard_;
         realtime_level acc_level_;
@@ -147,7 +153,16 @@ namespace eka2l1 {
         const std::uint64_t microseconds();
 
         bool is_paused() const;
-        void set_paused(const bool should_pause);
+
+        /**
+         * @brief Freeze or continue the timer.
+         *
+         * Pausing returns once no event callback is running, so the caller must not hold a lock
+         * that a callback may need (notably the kernel lock).
+         *
+         * @returns Microseconds the timer was frozen for when resuming, 0 otherwise.
+         */
+        std::uint64_t set_paused(const bool should_pause);
 
         /**
          * @brief       Advance the timer.
@@ -155,7 +170,8 @@ namespace eka2l1 {
          */
         std::optional<std::uint64_t> advance();
 
-        int register_event(const std::string &name, timed_callback callback);
+        // Pending events of an in_snapshot type are part of a kernel snapshot.
+        int register_event(const std::string &name, timed_callback callback, const bool in_snapshot = false);
         int get_register_event(const std::string &name);
         void unregister_all_events();
         void remove_event(int event_type);
@@ -163,6 +179,15 @@ namespace eka2l1 {
         void schedule_event(int64_t us_into_future, int event_type, std::uint64_t userdata);
         void schedule_event_at(std::uint64_t deadline, int event_type, std::uint64_t userdata);
         bool unschedule_event(int event_type, uint64_t userdata);
+
+        std::vector<event> snapshot_events();
+
+        /**
+         * @brief Set the frozen clock to another time, with the pending snapshot events of that time.
+         *
+         * Other pending events keep the time they have left. The timer must be paused.
+         */
+        void rewind(const std::uint64_t time_us, const std::vector<event> &events);
 
         bool set_clock_frequency_mhz(const std::uint32_t cpu_mhz);
         std::uint32_t get_clock_frequency_mhz();

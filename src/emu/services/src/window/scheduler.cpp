@@ -25,34 +25,26 @@
 #include <cassert>
 
 namespace eka2l1::epoc {
-    static void on_anim_due(std::uint64_t userdata, const int cycles_late) {
-        anim_due_callback_data *callback = reinterpret_cast<anim_due_callback_data *>(userdata);
-        callback->sched->invoke_due_animation(callback->driver, callback->screen_number);
-    }
-
-    static void on_scan_callback(std::uint64_t userdata, const int cycles_late) {
-        sched_scan_callback_data *callback = reinterpret_cast<sched_scan_callback_data *>(userdata);
-        callback->sched->idle_callback(callback->driver);
-    }
-
     animation_scheduler::animation_scheduler(kernel_system *kern, ntimer *timing, const int total_screen)
         : kern_(kern)
         , timing_(timing)
+        , scan_driver_(nullptr)
         , callback_scheduled_(false) {
-        anim_due_evt_ = timing_->register_event("anim_sched_anim_due_evt", on_anim_due);
-        callback_evt_ = timing->register_event("anim_sched_callback_evt", on_scan_callback);
+        anim_due_evt_ = timing_->register_event("anim_sched_anim_due_evt", [this](std::uint64_t screen_number, int) {
+            invoke_due_animation(due_drivers_[screen_number], static_cast<int>(screen_number));
+        });
+        callback_evt_ = timing->register_event("anim_sched_callback_evt", [this](std::uint64_t, int) {
+            idle_callback(scan_driver_);
+        });
 
         // Make callback data
         schedules_.resize(total_screen);
         states_.resize(total_screen);
-        callback_datas_.resize(total_screen);
+        due_drivers_.resize(total_screen);
 
         for (int i = 0; i < total_screen; i++) {
             schedules_[i].scheduled = false;
             states_[i].flags = screen_state::inactive;
-
-            callback_datas_[i].sched = this;
-            callback_datas_[i].screen_number = i;
         }
     }
 
@@ -68,12 +60,12 @@ namespace eka2l1::epoc {
         }
 
         if (callback_scheduled_) {
-            timing_->unschedule_event(callback_evt_, reinterpret_cast<std::uint64_t>(&scan_callback_data_));
+            timing_->unschedule_event(callback_evt_, 0);
         }
 
         for (std::size_t i = 0; i < states_.size(); i++) {
             if (states_[i].flags == screen_state::scheduled) {
-                timing_->unschedule_event(anim_due_evt_, reinterpret_cast<std::uint64_t>(&callback_datas_[i]));
+                timing_->unschedule_event(anim_due_evt_, i);
             }
         }
 
@@ -174,14 +166,14 @@ namespace eka2l1::epoc {
                     // Else, wait for the existing update to finish, then do redraw.
                     if (until_due < static_cast<std::int64_t>(scr_state.time_expected_redraw) - static_cast<std::int64_t>(now)) {
                         // Cancel the schedule
-                        timing_->unschedule_event(anim_due_evt_, reinterpret_cast<std::uint64_t>(&callback_datas_[screen_number]));
+                        timing_->unschedule_event(anim_due_evt_, screen_number);
                     } else {
                         should_update = false;
                     }
                 }
 
                 if (should_update) {
-                    callback_datas_[screen_number].driver = driver;
+                    due_drivers_[screen_number] = driver;
 
                     if (until_due == 0) {
                         // Invoke the due right away.
@@ -193,7 +185,7 @@ namespace eka2l1::epoc {
                     } else {
                         scr_state.time_expected_redraw = now + until_due;
                         scr_state.flags = screen_state::scheduled;
-                        timing_->schedule_event(static_cast<int64_t>(until_due), anim_due_evt_, reinterpret_cast<std::uint64_t>(&callback_datas_[screen_number]));
+                        timing_->schedule_event(static_cast<int64_t>(until_due), anim_due_evt_, screen_number);
                     }
                 }
             }
@@ -219,10 +211,21 @@ namespace eka2l1::epoc {
         {
             kern_->lock();
 
+            bool full_redraw = false;
+
             // Do redraw, now!
             {
                 const std::lock_guard<std::mutex> guard(scr->screen_mutex);
+                full_redraw = scr->flags_ & epoc::screen::FLAG_SERVER_REDRAW_PENDING;
                 scr->redraw(driver);
+            }
+
+            // A full redraw clears what clients drew straight to the screen, which no redraw store holds
+            if (full_redraw && ((scr->active_dsa_count_ > 0) || scr->direct_framebuffer_mapped)) {
+                const bool dsa = scr->active_dsa_count_ > 0;
+                const eka2l1::rect whole(eka2l1::vec2(0, 0), scr->current_mode().size);
+                scr->direct_framebuffer.invalidate();
+                scr->present_framebuffer(driver, kern_, dsa ? &whole : nullptr, dsa ? 1 : 0);
             }
 
             kern_->unlock();
@@ -253,11 +256,23 @@ namespace eka2l1::epoc {
 
         if (!callback_scheduled_) {
             // Schedule it
-            scan_callback_data_.driver = driver;
-            scan_callback_data_.sched = this;
+            scan_driver_ = driver;
 
-            timing_->schedule_event(scheduled_us, callback_evt_, reinterpret_cast<std::uint64_t>(&scan_callback_data_));
+            timing_->schedule_event(scheduled_us, callback_evt_, 0);
             callback_scheduled_ = true;
+        }
+    }
+
+    void animation_scheduler::forget_due_times() {
+        const std::lock_guard<std::mutex> guard(lock_);
+
+        for (std::size_t i = 0; i < states_.size(); i++) {
+            if (states_[i].flags == screen_state::scheduled) {
+                timing_->unschedule_event(anim_due_evt_, i);
+                states_[i].flags = screen_state::inactive;
+            }
+
+            schedules_[i].scheduled = false;
         }
     }
 }

@@ -27,6 +27,9 @@
 #include <services/window/screen.h>
 #include <kernel/kernel.h>
 
+#include <cmath>
+#include <type_traits>
+
 namespace eka2l1::dispatch {
     std::string get_es2_extensions(drivers::graphics_driver *driver) {
         std::string original_list = GLES2_STATIC_STRING_EXTENSIONS;
@@ -84,22 +87,14 @@ namespace eka2l1::dispatch {
         , source_changed_(false) {
     }
 
-    void gles_shader_object::compile(drivers::graphics_driver *drv) {
-        if (!source_changed_) {
-            // Don't waste time compile, when nothing has really changed!
-            return;
-        }
-
-        std::string changed_source = source_;
+    static drivers::handle create_shader_module_from_guest_source(drivers::graphics_driver *drv, const std::string &source,
+        const drivers::shader_module_type module_type, std::string *compile_info) {
+        std::string changed_source = source;
 
         if (changed_source.substr(0, 8) == "#version") {
             std::size_t pos = changed_source.find_first_of('\n');
             if (pos == std::string::npos) {
-                compile_ok_ = false;
-                compile_info_ = "ERROR: Shader has empty content!";
-                source_changed_ = false;
-
-                return;
+                return 0;
             }
             changed_source.erase(changed_source.begin(), changed_source.begin() + pos + 1);
         }
@@ -109,7 +104,7 @@ namespace eka2l1::dispatch {
             changed_source.insert(0, "#version 100\n");
 
             std::string str_precision;
-            if (module_type_ == drivers::shader_module_type::fragment) {
+            if (module_type == drivers::shader_module_type::fragment) {
                 str_precision += "precision mediump float;\n";
             } else {
                 str_precision += "precision highp float;\n";
@@ -138,8 +133,26 @@ namespace eka2l1::dispatch {
             }
         }
 
+        return drivers::create_shader_module(drv, changed_source.data(), changed_source.length(), module_type, compile_info);
+    }
+
+    void gles_shader_object::compile(drivers::graphics_driver *drv) {
+        if (!source_changed_) {
+            // Don't waste time compile, when nothing has really changed!
+            return;
+        }
+
+        if ((source_.substr(0, 8) == "#version") && (source_.find('\n') == std::string::npos)) {
+            compile_ok_ = false;
+            compile_info_ = "ERROR: Shader has empty content!";
+            source_changed_ = false;
+
+            return;
+        }
+
         cleanup_current_driver_module();
-        driver_handle_ = drivers::create_shader_module(drv, changed_source.data(), changed_source.length(), module_type_, &compile_info_);
+        driver_handle_ = create_shader_module_from_guest_source(drv, source_, module_type_, &compile_info_);
+        compiled_source_ = source_;
 
         if (!driver_handle_) {
             compile_ok_ = false;
@@ -188,6 +201,11 @@ namespace eka2l1::dispatch {
         if (driver_handle_) {
             egl_context_es2 &es2_ctx = static_cast<egl_context_es2&>(context());
             es2_ctx.linked_program_cleanup_.push(driver_handle_);
+            driver_handle_ = 0;
+
+            if (es2_ctx.previous_using_program_ == this) {
+                es2_ctx.previous_using_program_ = nullptr;
+            }
         }
 
         dirty_uniform_locations_.clear();
@@ -316,6 +334,8 @@ namespace eka2l1::dispatch {
             &metadata_, &link_log_);
 
         linked_ = (driver_handle_ != 0);
+        linked_vertex_source_ = attached_vertex_shader_->get_compiled_source();
+        linked_fragment_source_ = attached_fragment_shader_->get_compiled_source();
         one_module_changed_ = false;
 
 APPLY_PENDING_ROUTES:
@@ -458,7 +478,181 @@ APPLY_PENDING_ROUTES:
         return true;
     }
 
+    void gles_shader_object::snapshot_state(kernel::state_archive &ar) {
+        std::string compiled_source = compiled_source_;
+        bool compiled = (driver_handle_ != 0);
+
+        ar(source_, compile_info_, compile_ok_, delete_pending_, source_changed_, compiled_source, compiled);
+
+        if (!ar.loading() || ((compiled == (driver_handle_ != 0)) && (compiled_source == compiled_source_))) {
+            return;
+        }
+
+        cleanup_current_driver_module();
+        driver_handle_ = 0;
+        compiled_source_ = compiled_source;
+        rebuild_needed_ = compiled;
+    }
+
+    void gles_shader_object::drop_links() {
+        attached_programs_.clear();
+    }
+
+    bool gles_shader_object::finish_restore(drivers::graphics_driver *drv) {
+        if (!rebuild_needed_) {
+            return true;
+        }
+
+        rebuild_needed_ = false;
+        driver_handle_ = create_shader_module_from_guest_source(drv, compiled_source_, module_type_, nullptr);
+
+        return driver_handle_ != 0;
+    }
+
+    void gles_program_object::snapshot_state(kernel::state_archive &ar) {
+        std::string vertex_source = linked_vertex_source_;
+        std::string fragment_source = linked_fragment_source_;
+        std::map<int, gles_uniform_variable_data_info> uniforms = uniform_datas_;
+        bool linked = linked_;
+
+        ar(link_log_, one_module_changed_, delete_pending_, attrib_bind_routes_, attrib_bind_routes_reverse_,
+            pending_attrib_binds_, vertex_source, fragment_source, uniforms, linked);
+
+        if (!ar.loading()) {
+            return;
+        }
+
+        if (linked && linked_ && (vertex_source == linked_vertex_source_) && (fragment_source == linked_fragment_source_)) {
+            // The driver program keeps what was set since; GL's initial value is zero
+            for (auto &[location, info] : uniform_datas_) {
+                std::fill(info.data_.begin(), info.data_.end(), static_cast<std::uint8_t>(0));
+                uniforms.emplace(location, std::move(info));
+            }
+        } else {
+            cleanup_current_driver_program();
+            linked_ = false;
+            rebuild_needed_ = linked;
+        }
+
+        linked_vertex_source_ = std::move(vertex_source);
+        linked_fragment_source_ = std::move(fragment_source);
+        uniform_datas_ = std::move(uniforms);
+        dirty_uniform_locations_.clear();
+
+        for (const auto &uniform : uniform_datas_) {
+            dirty_uniform_locations_.insert(uniform.first);
+        }
+    }
+
+    void gles_program_object::drop_links() {
+        attached_vertex_shader_ = nullptr;
+        attached_fragment_shader_ = nullptr;
+    }
+
+    void gles_program_object::snapshot_links(kernel::state_archive &ar) {
+        std::uint32_t vertex_name = namespace_.name_of(attached_vertex_shader_);
+        std::uint32_t fragment_name = namespace_.name_of(attached_fragment_shader_);
+
+        ar(vertex_name, fragment_name);
+
+        if (!ar.loading()) {
+            return;
+        }
+
+        attached_vertex_shader_ = static_cast<gles_shader_object *>(namespace_.object_named(vertex_name));
+        attached_fragment_shader_ = static_cast<gles_shader_object *>(namespace_.object_named(fragment_name));
+
+        for (gles_shader_object *shader : { attached_vertex_shader_, attached_fragment_shader_ }) {
+            if (shader) {
+                shader->attach_to(this);
+            }
+        }
+    }
+
+    bool gles_program_object::finish_restore(drivers::graphics_driver *drv) {
+        if (!rebuild_needed_) {
+            return true;
+        }
+
+        rebuild_needed_ = false;
+
+        const drivers::handle vertex = create_shader_module_from_guest_source(drv, linked_vertex_source_,
+            drivers::shader_module_type::vertex, nullptr);
+        const drivers::handle fragment = create_shader_module_from_guest_source(drv, linked_fragment_source_,
+            drivers::shader_module_type::fragment, nullptr);
+
+        if (vertex && fragment) {
+            driver_handle_ = drivers::create_shader_program(drv, vertex, fragment, &metadata_, nullptr);
+            linked_ = (driver_handle_ != 0);
+        }
+
+        drivers::graphics_command_builder builder;
+
+        for (const drivers::handle module : { vertex, fragment }) {
+            if (module) {
+                builder.destroy(module);
+            }
+        }
+
+        drivers::command_list commands = builder.retrieve_command_list();
+        drv->submit_command_list(commands);
+
+        return linked_;
+    }
+
+    void gles_renderbuffer_object::snapshot_state(kernel::state_archive &ar) {
+        ar(format_, size_, current_scale_);
+    }
+
+    void gles_framebuffer_object::drop_links() {
+        set_attachment(nullptr, GL_COLOR_ATTACHMENT0_EMU, 0);
+        set_attachment(nullptr, GL_DEPTH_ATTACHMENT_EMU, 0);
+        set_attachment(nullptr, GL_STENCIL_ATTACHMENT_EMU, 0);
+    }
+
+    void gles_framebuffer_object::snapshot_links(kernel::state_archive &ar) {
+        std::uint32_t color_name = namespace_.name_of(attached_color_);
+        std::uint32_t depth_name = namespace_.name_of(attached_depth_);
+        std::uint32_t stencil_name = namespace_.name_of(attached_stencil_);
+
+        ar(color_name, depth_name, stencil_name);
+
+        if (ar.loading()) {
+            set_attachment(namespace_.object_named(color_name), GL_COLOR_ATTACHMENT0_EMU, 0);
+            set_attachment(namespace_.object_named(depth_name), GL_DEPTH_ATTACHMENT_EMU, 0);
+            set_attachment(namespace_.object_named(stencil_name), GL_STENCIL_ATTACHMENT_EMU, 0);
+
+            // The attachments may be backed by other driver objects now
+            color_changed_ = true;
+            depth_changed_ = true;
+            stencil_changed_ = true;
+        }
+
+        ar(attached_color_face_index_, attached_depth_face_index_, attached_stencil_face_index_);
+    }
+
+    void egl_context_es2::snapshot_state(kernel::state_archive &ar) {
+        std::uint32_t program_name = namespace_->name_of(using_program_);
+
+        egl_context_es_shared::snapshot_state(ar);
+        ar(binded_renderbuffer_, binded_framebuffer_, program_name, attributes_, texture_units_, attributes_enabled_,
+            previous_first_index_);
+
+        if (ar.loading()) {
+            using_program_ = static_cast<gles_program_object *>(namespace_->object_named(program_name));
+            previous_using_program_ = nullptr;
+            framebuffer_need_reconfigure_ = true;
+        }
+    }
+
     gles_shader_object::~gles_shader_object() {
+        // Programs may outlive this shader when a context tears down its objects.
+        delete_pending_ = false;
+        const auto programs = attached_programs_;
+        for (gles_program_object *program: programs) {
+            program->detach(this);
+        }
+
         cleanup_current_driver_module();
     }
     
@@ -942,9 +1136,15 @@ APPLY_PENDING_ROUTES:
         if (!driver_handle_) {
             if (!es2_context.framebuffer_pool_.empty()) {
                 driver_handle_ = es2_context.framebuffer_pool_.top();
+                es2_context.framebuffer_pool_.pop();
+
+                // It still has the attachments of its previous owner
+                color_changed_ = true;
+                depth_changed_ = true;
+                stencil_changed_ = true;
             } else {
-                drivers::handle color_buffer_local = attached_color_->handle_value();
-                driver_handle_ = drivers::create_framebuffer(drv, &color_buffer_local, &attached_color_face_index_, 1,
+                drivers::handle color_buffer_local = attached_color_ ? attached_color_->handle_value() : 0;
+                driver_handle_ = drivers::create_framebuffer(drv, &color_buffer_local, &attached_color_face_index_, attached_color_ ? 1 : 0,
                     attached_depth_ ? attached_depth_->handle_value() : 0, attached_depth_face_index_,
                     attached_stencil_ ? attached_stencil_->handle_value() : 0, attached_stencil_face_index_);
 
@@ -1214,6 +1414,8 @@ APPLY_PENDING_ROUTES:
         if (framebuffer_need_reconfigure_) {
             if (!binded_framebuffer_) {
                 draw_surface_->scale_and_bind(this, drv);
+                // Rebinding resets the host viewport and may rescale the surface; re-emit guest viewport/scissor.
+                state_change_tracker_ |= STATE_CHANGED_VIEWPORT_RECT | STATE_CHANGED_SCISSOR_RECT;
             } else {
                 gles_framebuffer_object *fb_obj = get_binded_framebuffer_object_gles(this, controller);
                 if (!fb_obj) {
@@ -1374,6 +1576,21 @@ APPLY_PENDING_ROUTES:
         return true;
     }
 
+    static std::uint32_t driver_blend_equation_to_gl_enum(const drivers::blend_equation eq) {
+        switch (eq) {
+        case drivers::blend_equation::sub:
+            return GL_FUNC_SUBTRACT_EMU;
+
+        case drivers::blend_equation::isub:
+            return GL_FUNC_REVERSE_SUBTRACT_EMU;
+
+        default:
+            break;
+        }
+
+        return GL_FUNC_ADD_EMU;
+    }
+
     template <typename T>
     bool get_data_impl_es2(egl_context_es2 *ctx, drivers::graphics_driver *drv, std::uint32_t pname, T *params, std::uint32_t scale_factor) {
         switch (pname) {
@@ -1404,6 +1621,35 @@ APPLY_PENDING_ROUTES:
 
         case GL_TEXTURE_BINDING_2D_EMU:
             *params = static_cast<T>(ctx->texture_units_[ctx->active_texture_unit_]);
+            break;
+
+        case GL_CURRENT_PROGRAM_EMU:
+            *params = static_cast<T>(ctx->using_program_ ? ctx->using_program_->client_handle() : 0);
+            break;
+
+        // GLES 2.0 has separate RGB and alpha blend state (section 4.1.7).
+        case GL_BLEND_SRC_RGB_EMU:
+            *params = static_cast<T>(driver_blend_factor_to_gl_enum(ctx->source_blend_factor_rgb_));
+            break;
+
+        case GL_BLEND_DST_RGB_EMU:
+            *params = static_cast<T>(driver_blend_factor_to_gl_enum(ctx->dest_blend_factor_rgb_));
+            break;
+
+        case GL_BLEND_SRC_ALPHA_EMU:
+            *params = static_cast<T>(driver_blend_factor_to_gl_enum(ctx->source_blend_factor_a_));
+            break;
+
+        case GL_BLEND_DST_ALPHA_EMU:
+            *params = static_cast<T>(driver_blend_factor_to_gl_enum(ctx->dest_blend_factor_a_));
+            break;
+
+        case GL_BLEND_EQUATION_RGB_EMU:
+            *params = static_cast<T>(driver_blend_equation_to_gl_enum(ctx->blend_equation_rgb_));
+            break;
+
+        case GL_BLEND_EQUATION_ALPHA_EMU:
+            *params = static_cast<T>(driver_blend_equation_to_gl_enum(ctx->blend_equation_a_));
             break;
 
         default:
@@ -2761,7 +3007,105 @@ APPLY_PENDING_ROUTES:
         ctx->attributes_[index].normalized_ = normalized;
         ctx->attrib_changed_ = true;
     }
-    
+
+    template <typename T>
+    static void get_vertex_attrib_gles2(system *sys, std::uint32_t index, std::uint32_t pname, T *params) {
+        egl_context_es2 *ctx = get_es2_active_context(sys);
+        if (!ctx) {
+            return;
+        }
+
+        dispatcher *dp = sys->get_dispatcher();
+        dispatch::egl_controller &controller = dp->get_egl_controller();
+
+        if (index >= GLES2_EMU_MAX_VERTEX_ATTRIBS_COUNT) {
+            controller.push_error(ctx, GL_INVALID_VALUE);
+            return;
+        }
+
+        if (!params) {
+            return;
+        }
+
+        const gles2_vertex_attrib &attrib = ctx->attributes_[index];
+
+        switch (pname) {
+        case GL_VERTEX_ATTRIB_ARRAY_ENABLED_EMU:
+            *params = static_cast<T>((ctx->attributes_enabled_ & (1 << index)) ? 1 : 0);
+            break;
+
+        case GL_VERTEX_ATTRIB_ARRAY_SIZE_EMU:
+            *params = static_cast<T>(attrib.size_);
+            break;
+
+        case GL_VERTEX_ATTRIB_ARRAY_STRIDE_EMU:
+            *params = static_cast<T>(attrib.stride_);
+            break;
+
+        case GL_VERTEX_ATTRIB_ARRAY_TYPE_EMU:
+            *params = static_cast<T>(attrib.data_type_);
+            break;
+
+        case GL_VERTEX_ATTRIB_ARRAY_NORMALIZED_EMU:
+            *params = static_cast<T>(attrib.normalized_ ? 1 : 0);
+            break;
+
+        case GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING_EMU:
+            *params = static_cast<T>(attrib.buffer_obj_);
+            break;
+
+        case GL_CURRENT_VERTEX_ATTRIB_EMU:
+            // glVertexAttrib{1,2,3}f fill the missing components with 0, 0 and 1,
+            // and the initial value is (0, 0, 0, 1).
+            for (std::uint32_t i = 0; i < 4; i++) {
+                const float value = (i < attrib.constant_vcomp_count_) ? attrib.constant_data_[i] : ((i == 3) ? 1.0f : 0.0f);
+                if constexpr (std::is_floating_point_v<T>) {
+                    params[i] = value;
+                } else {
+                    params[i] = static_cast<T>(std::lround(value));
+                }
+            }
+            break;
+
+        default:
+            controller.push_error(ctx, GL_INVALID_ENUM);
+            break;
+        }
+    }
+
+    BRIDGE_FUNC_LIBRARY(void, gl_get_vertex_attrib_iv_emu, std::uint32_t index, std::uint32_t pname, std::int32_t *params) {
+        get_vertex_attrib_gles2(sys, index, pname, params);
+    }
+
+    BRIDGE_FUNC_LIBRARY(void, gl_get_vertex_attrib_fv_emu, std::uint32_t index, std::uint32_t pname, float *params) {
+        get_vertex_attrib_gles2(sys, index, pname, params);
+    }
+
+    BRIDGE_FUNC_LIBRARY(void, gl_get_vertex_attrib_pointerv_emu, std::uint32_t index, std::uint32_t pname, std::uint32_t *pointer) {
+        egl_context_es2 *ctx = get_es2_active_context(sys);
+        if (!ctx) {
+            return;
+        }
+
+        dispatcher *dp = sys->get_dispatcher();
+        dispatch::egl_controller &controller = dp->get_egl_controller();
+
+        if (index >= GLES2_EMU_MAX_VERTEX_ATTRIBS_COUNT) {
+            controller.push_error(ctx, GL_INVALID_VALUE);
+            return;
+        }
+
+        if (pname != GL_VERTEX_ATTRIB_ARRAY_POINTER_EMU) {
+            controller.push_error(ctx, GL_INVALID_ENUM);
+            return;
+        }
+
+        // The guest pointer or buffer offset, as given to glVertexAttribPointer.
+        if (pointer) {
+            *pointer = ctx->attributes_[index].offset_;
+        }
+    }
+
     BRIDGE_FUNC_LIBRARY(void, gl_bind_attrib_location_emu, std::uint32_t program, std::uint32_t index, const char *name) {
         egl_context_es2 *ctx = get_es2_active_context(sys);
         if (!ctx) {

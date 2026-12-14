@@ -36,6 +36,7 @@ namespace eka2l1 {
         CPU_HZ_ = cpu_hz;
         should_stop_ = false;
         should_paused_ = false;
+        callback_running_ = false;
         acc_level_ = realtime_level_low;
 
         teletimer_ = common::make_teletimer(cpu_hz);
@@ -155,7 +156,7 @@ namespace eka2l1 {
         std::unique_lock<std::mutex> unq(lock_);
         std::uint64_t global_timer = teletimer_->microseconds();
 
-        while (!events_.empty() && events_.back().event_time <= global_timer) {
+        while (!should_paused_ && !events_.empty() && events_.back().event_time <= global_timer) {
             event evt = std::move(events_.back());
             events_.pop_back();
 
@@ -165,6 +166,7 @@ namespace eka2l1 {
 
             // Copy under the lock: register_event may grow the vector meanwhile
             timed_callback callback = event_types_[evt.event_type].callback;
+            callback_running_ = true;
             unq.unlock();
 
             if (callback) {
@@ -172,9 +174,12 @@ namespace eka2l1 {
             }
 
             unq.lock();
+            callback_running_ = false;
+            callback_done_.notify_all();
         }
 
-        if (!events_.empty()) {
+        // set_paused wakes the loop on resume
+        if (!should_paused_ && !events_.empty()) {
             return static_cast<std::uint64_t>(events_.back().event_time - global_timer);
         }
 
@@ -225,6 +230,38 @@ namespace eka2l1 {
         return false;
     }
 
+    std::vector<event> ntimer::snapshot_events() {
+        const std::lock_guard<std::mutex> guard(lock_);
+        std::vector<event> result;
+
+        std::copy_if(events_.begin(), events_.end(), std::back_inserter(result), [this](const event &evt) {
+            return event_types_[evt.event_type].in_snapshot;
+        });
+
+        return result;
+    }
+
+    void ntimer::rewind(const std::uint64_t time_us, const std::vector<event> &events) {
+        const std::lock_guard<std::mutex> guard(lock_);
+        const std::uint64_t now = teletimer_->microseconds();
+
+        events_.erase(std::remove_if(events_.begin(), events_.end(), [this](const event &evt) {
+            return event_types_[evt.event_type].in_snapshot;
+        }), events_.end());
+
+        for (event &evt : events_) {
+            evt.event_time = time_us + ((evt.event_time > now) ? (evt.event_time - now) : 0);
+        }
+
+        events_.insert(events_.end(), events.begin(), events.end());
+
+        std::stable_sort(events_.begin(), events_.end(), [](const event &lhs, const event &rhs) {
+            return lhs.event_time > rhs.event_time;
+        });
+
+        teletimer_->set_frozen_microseconds(time_us);
+    }
+
     bool ntimer::set_clock_frequency_mhz(const std::uint32_t cpu_mhz) {
         if (teletimer_->set_target_frequency(cpu_mhz * 10000000)) {
             CPU_HZ_ = cpu_mhz * 10000000;
@@ -238,13 +275,14 @@ namespace eka2l1 {
         return static_cast<std::uint32_t>(CPU_HZ_ / 1000000);
     }
 
-    int ntimer::register_event(const std::string &name, timed_callback callback) {
+    int ntimer::register_event(const std::string &name, timed_callback callback, const bool in_snapshot) {
         const std::lock_guard<std::mutex> guard(lock_);
 
         event_type evtype;
 
         evtype.name = name;
         evtype.callback = callback;
+        evtype.in_snapshot = in_snapshot;
 
         for (std::size_t i = 0; i < event_types_.size(); i++) {
             if (event_types_[i].callback == nullptr) {
@@ -291,15 +329,32 @@ namespace eka2l1 {
         return should_paused_.load();
     }
 
-    void ntimer::set_paused(const bool should_pause) {
-        bool last_state = should_paused_;
-        should_paused_ = should_pause;
+    std::uint64_t ntimer::set_paused(const bool should_pause) {
+        std::unique_lock<std::mutex> unq(lock_);
 
-        if (last_state != should_pause) {
-            if (should_pause == false) {
-                pause_evt_.set();
+        if (should_pause) {
+            should_paused_ = true;
+            teletimer_->stop();
+
+            // A callback pausing its own timer cannot wait for itself
+            if (timer_thread_ && (timer_thread_->get_id() != std::this_thread::get_id())) {
+                callback_done_.wait(unq, [this]() { return !callback_running_; });
             }
+
+            return 0;
         }
+
+        if (!should_paused_) {
+            return 0;
+        }
+
+        const std::uint64_t frozen_us = teletimer_->resume();
+        should_paused_ = false;
+
+        new_event_evt_.set();
+        pause_evt_.set();
+
+        return frozen_us;
     }
 
     realtime_level get_realtime_level_from_string(const char *c) {

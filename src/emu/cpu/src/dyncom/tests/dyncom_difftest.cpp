@@ -2412,6 +2412,43 @@ std::uint32_t check_msr_fields(backend_env &env) {
     return failures;
 }
 
+std::uint32_t check_exclusive_doubleword(backend_env &env, const char *name) {
+    program p;
+    p.init[1] = PROG_DATA_PTR;
+    p.init[4] = 0x11223344;
+    p.init[5] = 0x55667788;
+    std::uint64_t initial = 0xbbbbbbbbaaaaaaaaull;
+    env.cpu->write_64bit(PROG_DATA_PTR, &initial);
+    push32(p.code, 0xe1b12f9f); // LDREXD r2, r3, [r1]
+    push32(p.code, 0xe1a10f94); // STREXD r0, r4, r5, [r1]
+    p.budget = 2;
+    // dyncom goes through the monitor, dynarmic through the core.
+    const auto compare_and_store = [&env](address a, std::uint64_t value, std::uint64_t expected) {
+        std::uint64_t old;
+        return env.cpu->read_64bit(a, &old) && old == expected && env.cpu->write_64bit(a, &value) ? 1 : 0;
+    };
+    env.monitor->read_64bit = [](core *c, address a, std::uint64_t *v) { return c->read_64bit(a, v); };
+    env.monitor->write_64bit = [&](core *, address a, std::uint64_t value, std::uint64_t expected) {
+        return compare_and_store(a, value, expected);
+    };
+    env.cpu->exclusive_write_64bit = compare_and_store;
+    install(env, p);
+    env.cpu->imb_range(p.addr, p.code.size());
+    const auto state = execute(env, p);
+    env.monitor->read_64bit = {};
+    env.monitor->write_64bit = {};
+    env.cpu->exclusive_write_64bit = {};
+    std::uint64_t stored = 0;
+    env.cpu->read_64bit(PROG_DATA_PTR, &stored);
+    if (state.reg[0] != 0 || state.reg[2] != 0xaaaaaaaa || state.reg[3] != 0xbbbbbbbb
+        || stored != 0x5566778811223344ull) {
+        std::printf("[FAIL] %s LDREXD/STREXD stored %016llx status %u\n", name,
+            static_cast<unsigned long long>(stored), state.reg[0]);
+        return 1;
+    }
+    return 0;
+}
+
 std::uint32_t check_vfp_format_word(backend_env &env) {
     std::uint32_t failures = 0;
     for (bool big_endian : { false, true }) {
@@ -2734,6 +2771,21 @@ int main(int argc, char **argv) {
     auto da = make_dynarmic_env();
     coverage cov;
 
+    {
+        program p;
+        p.init[3] = 0x12345678;
+        p.budget = 1;
+        push32(p.code, 0xee1d3f70); // MRC r3, TPIDRURO
+        install(*da, p);
+        const auto state = execute(*da, p);
+        if (state.reg[3] != 0) {
+            std::puts("[FAIL] Dynarmic TPIDRURO initial value");
+            ++failures;
+        }
+    }
+
+    failures += check_exclusive_doubleword(*dc, "dyncom");
+    failures += check_exclusive_doubleword(*da, "dynarmic");
     failures += check_user_instructions(*dc, *da, ekalynx, base_seed, cov);
     if (ekalynx) {
         for (unsigned budget : { 1u, 2u }) {
@@ -3007,7 +3059,7 @@ int main(int argc, char **argv) {
     dsp.init[3] = 0x8000ffff;
     dsp.init[4] = 0x7ffffffe;
     dsp.init[5] = 0x7fffffff;
-    for (auto bits : { 0xe16f2f14u, 0xe1042053u, 0xe1242053u, 0xe1442053u, 0xe1642053u,
+    for (auto bits : { 0xe16f2f14u, 0xe1602014u, 0xe1042053u, 0xe1242053u, 0xe1442053u, 0xe1642053u,
              0xe1620483u, 0xe16204c3u, 0xe16204e3u, 0xe10254a3u, 0xe12204e3u, 0xe12254c3u, 0xe14214e3u,
              0xe6bf2f33u, 0xe6bf2fb3u, 0xe6ff2fb3u, 0xe6a02473u, 0xe6b02873u, 0xe6802c73u,
              0xe6e02073u, 0xe6f02073u, 0xe6c02073u })

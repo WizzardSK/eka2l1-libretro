@@ -192,7 +192,7 @@ namespace eka2l1 {
         , volume_(5)
         , left_balance_(50)
         , right_balance_(50)
-        , underflow_event_(0)
+        , underflow_event_(-1)
         , volume_ramp_us_(0)
         , buffer_buf_(nullptr)
         , evt_msg_queue_(nullptr) {
@@ -211,10 +211,66 @@ namespace eka2l1 {
             stream_->stop();
 
         if (serv->report_inactive_underflow()) {
-            timing->unschedule_event(underflow_event_, reinterpret_cast<std::uint64_t>(this));
+            timing->unschedule_event(underflow_event_, static_cast<std::uint64_t>(client_ss_uid_));
         }
 
         set_event_msg_queue(nullptr);
+    }
+
+    void mmf_dev_server_session::snapshot_state(kernel::state_archive &ar) {
+        typical_session::snapshot_state(ar);
+
+        const std::lock_guard<std::mutex> guard(dev_access_lock_);
+
+        const bool was_recording = is_recording_stream();
+        bool has_stream = (stream_ != nullptr);
+        std::uint64_t played = stream_ ? stream_->samples_played() : 0;
+        std::uint64_t copied = stream_ ? stream_->samples_copied() : 0;
+        drivers::four_cc format = stream_ ? stream_->format() : 0;
+
+        // Chunks and queues are the kernel's, their sets have to match for a load
+        ar(pri_, last_buffer_, four_ccs_, conf_, input_cc_, stream_state_, desired_state_, buffer_chunk_,
+            last_buffer_handle_, record_chunk_published_, finish_info_, buffer_info_, buffer_buf_, volume_,
+            volume_ramp_us_, left_balance_, right_balance_, evt_msg_queue_, has_stream, played, copied, format);
+
+        if (!ar.loading()) {
+            return;
+        }
+
+        if (stream_) {
+            // Queued audio is dropped, which makes a started stream ask for more
+            stream_->stop();
+        }
+
+        if (!has_stream) {
+            stream_.reset();
+            return;
+        }
+
+        if (!stream_ || (was_recording != is_recording_stream())) {
+            init_stream_through_state();
+        }
+
+        if (!stream_) {
+            return;
+        }
+
+        if (stream_->format() != format) {
+            stream_->format(format);
+        }
+
+        stream_->set_properties(freq_enum_to_number(static_cast<epoc::mmf_sample_rate>(conf_.rate_)),
+            static_cast<std::uint8_t>(conf_.channels_));
+
+        if (!is_recording_stream()) {
+            static_cast<drivers::dsp_output_stream *>(stream_.get())->volume(volume_ * 10);
+        }
+
+        if (stream_state_ != epoc::mmf_state_idle) {
+            stream_->start();
+        }
+
+        stream_->restore_stat(played, copied);
     }
 
     void mmf_dev_server_session::set_event_msg_queue(kernel::msg_queue *queue) {
@@ -726,7 +782,7 @@ namespace eka2l1 {
             kernel_system *kern = serv->get_kernel_object_owner();
             ntimer *timing = kern->get_ntimer();
             
-            timing->unschedule_event(underflow_event_, reinterpret_cast<std::uint64_t>(this));
+            timing->unschedule_event(underflow_event_, static_cast<std::uint64_t>(client_ss_uid_));
         }
 
         // Done waiting for all notifications to be completed/ignored, it's time to do deref buffer chunk
@@ -872,14 +928,24 @@ namespace eka2l1 {
 
         if (!first_time && serv->report_inactive_underflow()) {
             ntimer *timing = kern->get_ntimer();
-            if (!underflow_event_) {
-                underflow_event_ = timing->register_event("MMFUnderflowEvent", [](std::uint64_t userdata, const int late) {
-                    mmf_dev_server_session *session = reinterpret_cast<mmf_dev_server_session*>(userdata);
-                    session->complete_play(epoc::error_underflow);
-                });
+            if (underflow_event_ < 0) {
+                underflow_event_ = timing->get_register_event("MMFUnderflowEvent");
             }
 
-            timing->schedule_event(100000, underflow_event_, reinterpret_cast<std::uint64_t>(this));
+            if (underflow_event_ < 0) {
+                underflow_event_ = timing->register_event("MMFUnderflowEvent", [kern](std::uint64_t userdata, const int late) {
+                    const std::lock_guard<kernel_system> guard(*kern);
+
+                    auto *dev_server = reinterpret_cast<mmf_dev_server *>(kern->get_by_name<service::server>(MMF_DEV_SERVER_NAME));
+                    auto *session = dev_server ? dev_server->session<mmf_dev_server_session>(static_cast<kernel::uid>(userdata)) : nullptr;
+
+                    if (session) {
+                        session->complete_play(epoc::error_underflow);
+                    }
+                }, true);
+            }
+
+            timing->schedule_event(100000, underflow_event_, static_cast<std::uint64_t>(client_ss_uid_));
         }
     }
 
@@ -1091,7 +1157,7 @@ namespace eka2l1 {
 
         if (serv->report_inactive_underflow()) {
             ntimer *timing = kern->get_ntimer();
-            timing->unschedule_event(underflow_event_, reinterpret_cast<std::uint64_t>(this));
+            timing->unschedule_event(underflow_event_, static_cast<std::uint64_t>(client_ss_uid_));
         }
 
         epocver ver_use = kern->get_epoc_version();

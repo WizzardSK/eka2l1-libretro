@@ -381,6 +381,10 @@ namespace eka2l1::kernel {
         return process_handles.get_object(handle);
     }
 
+    int process::close_handle(const std::uint32_t handle) {
+        return process_handles.close(handle);
+    }
+
     bool process::run() {
         return kern->get_thread_scheduler()->schedule(&(*primary_thread));
     }
@@ -679,6 +683,22 @@ namespace eka2l1::kernel {
 
         seri.absorb(used);
         seri.absorb_container(data);
+    }
+
+    void process::snapshot_state(state_archive &ar) {
+        kernel_obj::snapshot_state(ar);
+
+        ar(uids, process_name, dll_static_chunk, args, exe_path, cmd_args, flags, priority, exit_reason,
+            exit_type, exit_category, logon_requests, rendezvous_requests, thread_count, dll_lock, sec_info,
+            thread_list, codeseg_list, child_processes_, parent_process_, time_delay_, tick_count_mask_,
+            setting_inheritence_, generation_, primary_thread);
+
+        process_handles.snapshot_state(ar);
+    }
+
+    void process::snapshot_shape(std::vector<std::uint64_t> &shape) const {
+        shape.push_back(static_cast<std::uint64_t>(exit_type));
+        shape.push_back(mm_impl_ ? 1 : 0);
     }
 
     void process::do_state(common::chunkyseri &seri) {

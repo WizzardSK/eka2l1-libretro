@@ -45,6 +45,7 @@ namespace eka2l1 {
 
     namespace common {
         class ro_stream;
+        class chunkyseri;
     }
 
     namespace kernel {
@@ -104,6 +105,11 @@ namespace eka2l1 {
 
         drive_number land_drive;
 
+        // ROM-resident registrations (Z:) ship with firmware; user-installed apps live on writable drives.
+        bool is_system_app() const {
+            return land_drive == drive_z;
+        }
+
         /**
          * @brief Get parameters to launch this app registry.
          * 
@@ -118,6 +124,8 @@ namespace eka2l1 {
 
     epoc::uid find_data_type_handler(const std::vector<apa_app_registry> &registries,
         const std::string &mime_type, epoc::uid native_uid = 0);
+
+    void serialize_supported_data_types(common::chunkyseri &seri);
 
     /**
      * \brief Read registeration info from a stream.
@@ -200,6 +208,8 @@ namespace eka2l1 {
 
     public:
         explicit applist_session(service::typical_server *svr, kernel::uid client_ss_uid, epoc::version client_ver);
+
+        void snapshot_state(kernel::state_archive &ar) override;
         void fetch(service::ipc_context *ctx);
 
         void get_filtered_apps_by_flags(service::ipc_context &ctx);
@@ -339,6 +349,9 @@ namespace eka2l1 {
 
     public:
         explicit applist_server(system *sys);
+
+        void snapshot_state(kernel::state_archive &ar) override;
+        void snapshot_shape(std::vector<std::uint64_t> &shape) const override;
         ~applist_server() override;
 
         // Recognition depends on the data and the name, not on server state, so this

@@ -31,12 +31,14 @@
 #include <common/container.h>
 
 #include <kernel/common.h>
+#include <kernel/state_archive.h>
 
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <map>
 #include <stack>
+#include <vector>
 
 namespace eka2l1 {
     namespace epoc {
@@ -266,6 +268,12 @@ namespace eka2l1::dispatch {
         GL_FUNC_ADD_EMU = 0x8006,
         GL_FUNC_SUBTRACT_EMU = 0x800A,
         GL_FUNC_REVERSE_SUBTRACT_EMU = 0x800B,
+        GL_BLEND_EQUATION_RGB_EMU = 0x8009,
+        GL_BLEND_DST_RGB_EMU = 0x80C8,
+        GL_BLEND_SRC_RGB_EMU = 0x80C9,
+        GL_BLEND_DST_ALPHA_EMU = 0x80CA,
+        GL_BLEND_SRC_ALPHA_EMU = 0x80CB,
+        GL_BLEND_EQUATION_ALPHA_EMU = 0x883D,
         GL_UNSIGNED_SHORT_4_4_4_4_EMU = 0x8033,
         GL_UNSIGNED_SHORT_5_5_5_1_EMU = 0x8034,
         GL_UNSIGNED_SHORT_5_6_5_EMU = 0x8363,
@@ -280,7 +288,14 @@ namespace eka2l1::dispatch {
         GL_TEXTURE0_EMU = 0x84C0,
         GL_TEXTURE1_EMU = 0x84C1,
         GL_TEXTURE2_EMU = 0x84C2,
+        GL_VERTEX_ATTRIB_ARRAY_ENABLED_EMU = 0x8622,
+        GL_VERTEX_ATTRIB_ARRAY_SIZE_EMU = 0x8623,
+        GL_VERTEX_ATTRIB_ARRAY_STRIDE_EMU = 0x8624,
+        GL_VERTEX_ATTRIB_ARRAY_TYPE_EMU = 0x8625,
+        GL_CURRENT_VERTEX_ATTRIB_EMU = 0x8626,
+        GL_VERTEX_ATTRIB_ARRAY_POINTER_EMU = 0x8645,
         GL_MAX_VERTEX_ATTRIBS_EMU = 0x8869,
+        GL_VERTEX_ATTRIB_ARRAY_NORMALIZED_EMU = 0x886A,
         GL_MAX_TEXTURE_IMAGE_UNITS_EMU = 0x8872,
         GL_ARRAY_BUFFER_EMU = 0x8892,
         GL_ELEMENT_ARRAY_BUFFER_EMU = 0x8893,
@@ -353,6 +368,7 @@ namespace eka2l1::dispatch {
         GL_GENERATE_MIPMAP_EMU = 0x8191,
         GL_REPEAT_EMU = 0x2901,
         GL_CLAMP_TO_EDGE_EMU = 0x812F,
+        GL_MIRRORED_REPEAT_EMU = 0x8370,
         GL_DEPTH_COMPONENT_EMU = 0x1902,
         GL_DEPTH_COMPONENT16_EMU = 0x81A5,
         GL_BYTE_EMU = 0x1400,
@@ -379,6 +395,7 @@ namespace eka2l1::dispatch {
         GL_NORMAL_ARRAY_BUFFER_BINDING_EMU = 0x8897,
         GL_COLOR_ARRAY_BUFFER_BINDING_EMU = 0x8898,
         GL_TEXTURE_COORD_ARRAY_BUFFER_BINDING_EMU = 0x889A,
+        GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING_EMU = 0x889F,
         GL_MAX_LIGHTS_EMU = 0x0D31,
         GL_MAX_CLIP_PLANES_EMU = 0x0D32,
         GL_MAX_TEXTURE_SIZE_EMU = 0x0D33,
@@ -461,6 +478,7 @@ namespace eka2l1::dispatch {
         GL_ACTIVE_ATTRIBUTES_EMU = 0x8B89,
         GL_ACTIVE_ATTRIBUTE_MAX_LENGTH_EMU = 0x8B8A,
         GL_SHADING_LANGUAGE_VERSION_EMU = 0x8B8C,
+        GL_CURRENT_PROGRAM_EMU = 0x8B8D,
         GL_SHADER_SOURCE_LENGTH_EMU = 0x8B88,
         GL_PALETTE4_RGB8_OES_EMU = 0x8B90,
         GL_PALETTE4_RGBA8_OES_EMU = 0x8B91,
@@ -566,7 +584,12 @@ namespace eka2l1::dispatch {
 
     struct egl_context;
 
+    // Never reused, unlike the address of a context or a surface
+    std::uint64_t next_egl_object_id();
+
     struct egl_surface : public epoc::canvas_observer {
+        const std::uint64_t unique_id_ = next_egl_object_id();
+
         drivers::handle handle_;
         std::shared_ptr<epoc::window_surface> presented_;
         egl_config config_;
@@ -593,11 +616,15 @@ namespace eka2l1::dispatch {
         void scale(egl_context *context, drivers::graphics_driver *drv);
         void on_window_size_changed(epoc::canvas_interface *obj) override;
         void on_window_destroyed(epoc::canvas_interface *obj) override;
+
+        void snapshot_state(kernel::state_archive &ar);
     };
 
     struct egl_controller;
 
     struct egl_context {
+        const std::uint64_t unique_id_ = next_egl_object_id();
+
         drivers::graphics_command_builder cmd_builder_;
 
         egl_surface *read_surface_;
@@ -623,12 +650,22 @@ namespace eka2l1::dispatch {
         // The current draw surface was reallocated at a new size (window resize or display rescale).
         virtual void on_draw_surface_resized(drivers::graphics_driver *driver) {}
         virtual void on_being_set_current() {}
+        virtual void snapshot_state(kernel::state_archive &ar);
+
+        // Textures only this context knows of. Loading the state gives the saved ones in the saved order, first.
+        virtual std::vector<drivers::handle *> snapshot_textures() { return {}; }
+        virtual void on_restored(egl_controller &controller, drivers::graphics_driver *driver) { init_context_state(); }
     };
 
     using egl_context_instance = std::unique_ptr<egl_context>;
     using egl_surface_instance = std::unique_ptr<egl_surface>;
+    class egl_snapshot;
+
     struct egl_controller {
     private:
+        std::vector<std::uint64_t> snapshot_shape() const;
+        bool apply_snapshot(egl_snapshot &snapshot);
+
         common::identity_container<egl_context_instance> contexts_;
         common::identity_container<egl_surface_instance> dsurfaces_;
 
@@ -679,5 +716,10 @@ namespace eka2l1::dispatch {
 
         void push_egl_error(kernel::uid thread_id, const std::uint32_t error);
         std::uint32_t pop_egl_error(kernel::uid thread_id);
+
+        // Null when a living thread uses a client API whose state can't be captured.
+        std::shared_ptr<egl_snapshot> capture_snapshot();
+        bool can_restore(const egl_snapshot &snapshot) const;
+        bool restore_snapshot(egl_snapshot &snapshot);
     };
 }

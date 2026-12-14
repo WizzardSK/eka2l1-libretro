@@ -138,7 +138,10 @@ namespace eka2l1::loader {
             return epocver::epoc93fp2;
 
         case 2:
-            if (minor < 8)
+            // S60 2nd Ed (v2.0) and FP1 (v2.1) run Symbian OS 7.0s; FP2 (v2.6) moved to 8.0a.
+            if (minor < 6)
+                return epocver::epoc7;
+            else if (minor < 8)
                 return epocver::epoc80;
             else if (minor == 8)
                 return epocver::epoc81a;
@@ -171,7 +174,7 @@ namespace eka2l1::loader {
         bool found = false;
 
         while (directory->next_entry(entry) >= 0) {
-            if (entry.type == common::FILE_DIRECTORY) {
+            if (common::is_dir(sis_path.join(entry.name))) {
                 continue;
             }
 
@@ -332,7 +335,7 @@ namespace eka2l1::loader {
         bool found = false;
 
         while (directory->next_entry(entry) >= 0) {
-            if (entry.type == common::FILE_DIRECTORY) {
+            if (common::is_dir(sis_path.join(entry.name))) {
                 continue;
             }
 
