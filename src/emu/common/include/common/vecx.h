@@ -76,7 +76,7 @@ namespace eka2l1 {
             *this = *this + rhs;
         }
 
-        bool operator==(const eka2l1::vecx<T, SIZE> &v) {
+        bool operator==(const eka2l1::vecx<T, SIZE> &v) const {
             for (std::size_t i = 0; i < SIZE; i++) {
                 if (elements[i] != v.elements[i]) {
                     return false;
@@ -86,7 +86,7 @@ namespace eka2l1 {
             return true;
         }
 
-        bool operator!=(const eka2l1::vecx<T, SIZE> &v) {
+        bool operator!=(const eka2l1::vecx<T, SIZE> &v) const {
             return !(*this == v);
         }
     };
