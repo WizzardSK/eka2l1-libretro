@@ -123,6 +123,9 @@ namespace {
     // Kept per game in the save directory.
     constexpr const char *TOUCH_MAP_OPTION = "eka2l1_touch_map";
     constexpr const char *TOUCH_STICK_OPTION = "eka2l1_touch_stick_radius";
+    // Issue #6
+    constexpr const char *RESOLUTION_OPTION = "eka2l1_internal_resolution";
+    unsigned render_scale = 1;
 
     std::string device_name(const eka2l1::device &dvc) {
         std::string name = dvc.model + " (" + dvc.firmware_code + ")";
@@ -151,11 +154,12 @@ namespace {
             description += device_name(devices[i]);
         }
 
-        static retro_variable variables[4];
+        static retro_variable variables[5];
         variables[0] = { DEVICE_OPTION, description.c_str() };
-        variables[1] = { TOUCH_MAP_OPTION, "Touch Mapping (pad to touch screen); On|Bind|Off" };
-        variables[2] = { TOUCH_STICK_OPTION, "Touch Stick Radius (% of screen height); 15|10|20|25|30|40" };
-        variables[3] = { nullptr, nullptr };
+        variables[1] = { RESOLUTION_OPTION, "Internal Resolution (Restart Required); 1x|2x|3x|4x|5x|6x" };
+        variables[2] = { TOUCH_MAP_OPTION, "Touch Mapping (pad to touch screen); On|Bind|Off" };
+        variables[3] = { TOUCH_STICK_OPTION, "Touch Stick Radius (% of screen height); 15|10|20|25|30|40" };
+        variables[4] = { nullptr, nullptr };
         env_cb(RETRO_ENVIRONMENT_SET_VARIABLES, variables);
 
         retro_variable var{ DEVICE_OPTION, nullptr };
@@ -683,8 +687,8 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info) {
     info->geometry.base_height = frame_height;
     // The frontend's framebuffer is made this large once; the phone's screen,
     // whichever way up, is drawn into a corner of it
-    info->geometry.max_width = eka2l1::libretro::emulator::MAX_FRAME_SIZE;
-    info->geometry.max_height = eka2l1::libretro::emulator::MAX_FRAME_SIZE;
+    info->geometry.max_width = eka2l1::libretro::emulator::max_frame_size(render_scale);
+    info->geometry.max_height = eka2l1::libretro::emulator::max_frame_size(render_scale);
     info->geometry.aspect_ratio = static_cast<float>(frame_width) / static_cast<float>(frame_height);
     info->timing.fps = 60.0;
     info->timing.sample_rate = static_cast<double>(eka2l1::libretro::audio_driver_libretro::OUTPUT_RATE);
@@ -732,8 +736,8 @@ RETRO_API void retro_run(void) {
         retro_game_geometry geometry{};
         geometry.base_width = frame_width;
         geometry.base_height = frame_height;
-        geometry.max_width = eka2l1::libretro::emulator::MAX_FRAME_SIZE;
-        geometry.max_height = eka2l1::libretro::emulator::MAX_FRAME_SIZE;
+        geometry.max_width = eka2l1::libretro::emulator::max_frame_size(render_scale);
+        geometry.max_height = eka2l1::libretro::emulator::max_frame_size(render_scale);
         geometry.aspect_ratio = static_cast<float>(frame_width) / static_cast<float>(frame_height);
         if (env_cb)
             env_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
@@ -815,6 +819,13 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game) {
     if (!game || !game->path) {
         return false;
     }
+
+    // Read once: the frontend's framebuffer is sized for it below
+    render_scale = 1;
+    retro_variable var{ RESOLUTION_OPTION, nullptr };
+    if (env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+        render_scale = std::clamp(std::atoi(var.value), 1, 6);
+    emu.set_render_scale(render_scale);
 
     content_path = game->path;
     frame_width = DEFAULT_WIDTH;

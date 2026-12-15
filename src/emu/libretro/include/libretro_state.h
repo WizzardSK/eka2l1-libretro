@@ -12,6 +12,7 @@
 #include <system/devices.h>
 #include <system/epoc.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -104,9 +105,22 @@ namespace eka2l1::libretro {
         // False until something was drawn.
         bool frame_size(unsigned &width, unsigned &height) const;
 
-        // The largest frame the core draws, and so what the frontend is asked
-        // to make room for.
+        // The largest frame the core draws at one pixel of the frame to one
+        // of the phone, and so what the frontend is asked to make room for.
         static constexpr unsigned MAX_FRAME_SIZE = 1280;
+
+        // The longest side of a phone's screen (the E90's inner one is 800
+        // wide): with the internal resolution, what the largest frame is.
+        static constexpr unsigned MAX_SCREEN_SIDE = 800;
+
+        // How many pixels of the frame a pixel of the phone's screen is drawn
+        // as, each way. The window server composes the screen at this size,
+        // and a title's EGL surfaces are made and drawn at it too, so 3D is
+        // rendered sharper, not stretched. Set before start().
+        void set_render_scale(const unsigned scale) { render_scale_.store(scale ? scale : 1); }
+        static unsigned max_frame_size(const unsigned scale) {
+            return std::max(MAX_FRAME_SIZE, MAX_SCREEN_SIDE * (scale ? scale : 1));
+        }
 
         // A key of the phone, by its Symbian scan code (epoc::std_scan_code),
         // going down or up.
@@ -172,6 +186,7 @@ namespace eka2l1::libretro {
         int present_status_ = 0;
 
         std::atomic<unsigned> frame_width_{ 0 };
+        std::atomic<unsigned> render_scale_{ 1 };
         std::atomic<unsigned> frame_height_{ 0 };
 
         std::unique_ptr<drivers::emu_window_libretro> window_;

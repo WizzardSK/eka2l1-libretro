@@ -54,16 +54,18 @@ namespace eka2l1::libretro {
             return;
         }
 
+        const unsigned render_scale = render_scale_.load();
         const eka2l1::vec2 size = scr->current_mode().size;
+        const eka2l1::vec2 scaled_size = size * static_cast<int>(render_scale);
         const bool sideways = (scr->ui_rotation % 180) != 0;
 
-        eka2l1::vec2 frame = size;
+        eka2l1::vec2 frame = scaled_size;
         if (sideways) {
             std::swap(frame.x, frame.y);
         }
 
-        if ((frame.x <= 0) || (frame.y <= 0) || (frame.x > static_cast<int>(MAX_FRAME_SIZE))
-            || (frame.y > static_cast<int>(MAX_FRAME_SIZE))) {
+        const int max_frame = static_cast<int>(max_frame_size(render_scale));
+        if ((frame.x <= 0) || (frame.y <= 0) || (frame.x > max_frame) || (frame.y > max_frame)) {
             LOG_ERROR(FRONTEND_CMDLINE, "A screen of {}x{} cannot be shown", frame.x, frame.y);
             return;
         }
@@ -93,15 +95,17 @@ namespace eka2l1::libretro {
 
         builder.clear({ 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f }, drivers::draw_buffer_bit_color_buffer);
 
-        // One pixel of the phone is one pixel of the frame, and the screen
-        // starts at its corner: what the window server needs to turn a touch
-        // on the frame into a position on the screen.
-        scr->set_native_scale_factor(graphics_driver_.get(), 1.0f, 1.0f);
+        // One pixel of the phone is render_scale pixels of the frame each
+        // way, and the screen starts at its corner: what the window server
+        // composes the screen at, and needs to turn a touch on the frame into
+        // a position on the screen.
+        scr->set_native_scale_factor(graphics_driver_.get(), static_cast<float>(render_scale),
+            static_cast<float>(render_scale));
         scr->absolute_pos = eka2l1::vec2(0, 0);
 
         eka2l1::rect dest;
         eka2l1::rect src;
-        dest.size = size;
+        dest.size = scaled_size;
         src.size = size;
 
         drivers::advance_draw_pos_around_origin(dest, scr->ui_rotation);

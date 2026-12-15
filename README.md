@@ -37,6 +37,8 @@ The number keys are also on the keyboard (the number row and the keypad, with ke
 
 Games played by touch alone can be played on a pad with the core option Touch Mapping: set it to Bind, tap a point of the screen (with the mouse or a touch screen), then press the button that is to touch there, or move the left stick to have it drag a finger around that point (an on-screen pad); Touch Stick Radius says how far. A button pressed in Bind without a tap first is a key again. Set it back to On to play. The points are kept per game in `saves/eka2l1/touch/`.
 
+The core option Internal Resolution (1x to 6x, applied on restart) draws the phone's screen that many times larger each way. 3D games are rendered at that size, so they are sharper on a large display, and the phone's 2D interface is scaled up with them.
+
 ## Content
 
 - `.sis`, `.sisx`: the core installs the package onto the device and launches it.
