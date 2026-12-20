@@ -119,15 +119,17 @@ libretro-build-osx-arm64:
     - .libretro-osx-cmake-arm64
     - .core-defs-osx
 
-# macOS 64-bit (Intel): this runner's AppleClang 12 loses mcl's concepts
-# (BitIntegral) when they come from dynarmic's precompiled header, so dynarmic
-# is built without one there
+# macOS 64-bit (Intel), cross-compiled on the Apple Silicon runner as Azahar
+# does: the Intel runner's AppleClang 12 predates C++20 type-constraints, which
+# dynarmic's mcl uses (template<BitIntegral T>: "unknown type name")
 libretro-build-osx-x64:
   extends:
     - .libretro-osx-cmake-x86_64
     - .core-defs-osx
+  tags:
+    - mac-apple-silicon
   variables:
-    CORE_ARGS: -DCI=ON -DEKA2L1_BUILD_LIBRETRO=ON -DEKA2L1_SCRIPTING_LUA=OFF -DDYNARMIC_USE_PRECOMPILED_HEADERS=OFF
+    CORE_ARGS: -DCI=ON -DEKA2L1_BUILD_LIBRETRO=ON -DEKA2L1_SCRIPTING_LUA=OFF -DCMAKE_OSX_ARCHITECTURES=x86_64
 
 ################################### CELLULAR #################################
 # Android 64-bit (ARM)
