@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 
 #include <common/configure.h>
@@ -107,6 +108,100 @@ namespace {
         eka2l1::log::filterings->set_minimum_level(eka2l1::FRONTEND_CMDLINE, spdlog::level::info);
     }
 
+    // Which phone key each RetroPad button presses (RetroArch issue 20357: the
+    // number keys a game needs had no button, only 0, 5 and 7 did). One
+    // option per button, each listing every key; the defaults are the
+    // buttons the core always had.
+    struct phone_key {
+        const char *name;
+        std::uint32_t scan_code;
+    };
+
+    const phone_key PHONE_KEYS[] = {
+        { "None", 0 },
+        { "OK (Middle Key)", eka2l1::epoc::std_key_device_3 },
+        { "Up", eka2l1::epoc::std_key_up_arrow },
+        { "Down", eka2l1::epoc::std_key_down_arrow },
+        { "Left", eka2l1::epoc::std_key_left_arrow },
+        { "Right", eka2l1::epoc::std_key_right_arrow },
+        { "0", '0' }, { "1", '1' }, { "2", '2' }, { "3", '3' }, { "4", '4' },
+        { "5", '5' }, { "6", '6' }, { "7", '7' }, { "8", '8' }, { "9", '9' },
+        { "*", eka2l1::epoc::std_key_nkp_asterisk },
+        { "#", eka2l1::epoc::std_key_hash },
+        { "Left Soft Key", eka2l1::epoc::std_key_device_0 },
+        { "Right Soft Key", eka2l1::epoc::std_key_device_1 },
+        { "Menu Key", eka2l1::epoc::std_key_application_0 },
+        { "Call Key (Green)", eka2l1::epoc::std_key_yes },
+        { "End Key (Red)", eka2l1::epoc::std_key_no },
+        { "Clear Key (C)", eka2l1::epoc::std_key_backspace }
+    };
+
+    // By RetroPad button id (B, Y, Select, Start, Up, Down, Left, Right, A,
+    // X, L, R, L2, R2, L3, R3)
+    constexpr unsigned PAD_KEY_BUTTONS = 16;
+
+    struct pad_key_option {
+        const char *key;
+        const char *button;
+        const char *default_key;
+    };
+
+    const pad_key_option PAD_KEY_OPTIONS[PAD_KEY_BUTTONS] = {
+        { "eka2l1_pad_b", "B", "5" },
+        { "eka2l1_pad_y", "Y", "7" },
+        { "eka2l1_pad_select", "Select", "Clear Key (C)" },
+        { "eka2l1_pad_start", "Start", "Call Key (Green)" },
+        { "eka2l1_pad_up", "D-Pad Up", "Up" },
+        { "eka2l1_pad_down", "D-Pad Down", "Down" },
+        { "eka2l1_pad_left", "D-Pad Left", "Left" },
+        { "eka2l1_pad_right", "D-Pad Right", "Right" },
+        { "eka2l1_pad_a", "A", "OK (Middle Key)" },
+        { "eka2l1_pad_x", "X", "0" },
+        { "eka2l1_pad_l", "L", "Left Soft Key" },
+        { "eka2l1_pad_r", "R", "Right Soft Key" },
+        { "eka2l1_pad_l2", "L2", "*" },
+        { "eka2l1_pad_r2", "R2", "#" },
+        { "eka2l1_pad_l3", "L3", "Menu Key" },
+        { "eka2l1_pad_r3", "R3", "End Key (Red)" }
+    };
+
+    // The key each button presses, as an index into PHONE_KEYS
+    std::size_t pad_key[PAD_KEY_BUTTONS] = {};
+
+    std::size_t phone_key_index(const char *name) {
+        for (std::size_t i = 0; i < std::size(PHONE_KEYS); i++) {
+            if (!std::strcmp(PHONE_KEYS[i].name, name))
+                return i;
+        }
+        return 0;
+    }
+
+    // "Button B; 5|None|OK (Middle Key)|...": the default first, as the
+    // frontend takes the first value for one
+    const std::string &pad_key_description(const unsigned id) {
+        static std::string descriptions[PAD_KEY_BUTTONS];
+        std::string &d = descriptions[id];
+        if (d.empty()) {
+            d = std::string("Button ") + PAD_KEY_OPTIONS[id].button + "; " + PAD_KEY_OPTIONS[id].default_key;
+            for (const phone_key &k : PHONE_KEYS) {
+                if (std::strcmp(k.name, PAD_KEY_OPTIONS[id].default_key)) {
+                    d += '|';
+                    d += k.name;
+                }
+            }
+        }
+        return d;
+    }
+
+    void read_pad_key_options(retro_environment_t env) {
+        for (unsigned id = 0; id < PAD_KEY_BUTTONS; id++) {
+            pad_key[id] = phone_key_index(PAD_KEY_OPTIONS[id].default_key);
+            retro_variable var{ PAD_KEY_OPTIONS[id].key, nullptr };
+            if (env && env(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+                pad_key[id] = phone_key_index(var.value);
+        }
+    }
+
     // The device to run on, of those installed. They are only known once the
     // emulator has read its device list, so the option is published from
     // there (retro_init) and names them as the standalone's list does.
@@ -154,12 +249,14 @@ namespace {
             description += device_name(devices[i]);
         }
 
-        static retro_variable variables[5];
+        static retro_variable variables[5 + PAD_KEY_BUTTONS];
         variables[0] = { DEVICE_OPTION, description.c_str() };
         variables[1] = { RESOLUTION_OPTION, "Internal Resolution (Restart Required); 1x|2x|3x|4x|5x|6x" };
         variables[2] = { TOUCH_MAP_OPTION, "Touch Mapping (pad to touch screen); On|Bind|Off" };
         variables[3] = { TOUCH_STICK_OPTION, "Touch Stick Radius (% of screen height); 15|10|20|25|30|40" };
-        variables[4] = { nullptr, nullptr };
+        for (unsigned id = 0; id < PAD_KEY_BUTTONS; id++)
+            variables[4 + id] = { PAD_KEY_OPTIONS[id].key, pad_key_description(id).c_str() };
+        variables[4 + PAD_KEY_BUTTONS] = { nullptr, nullptr };
         env_cb(RETRO_ENVIRONMENT_SET_VARIABLES, variables);
 
         retro_variable var{ DEVICE_OPTION, nullptr };
@@ -176,8 +273,9 @@ namespace {
         return 0;
     }
 
-    // The phone's keys on a RetroPad, and its number keys on the keyboard as
-    // well. A key is down while anything bound to it is.
+    // The phone's number keys on the keyboard (the RetroPad's buttons press
+    // the keys their options name). A key is down while anything bound to it
+    // is.
     struct key_binding {
         std::uint32_t scan_code;
         unsigned device;
@@ -185,22 +283,6 @@ namespace {
     };
 
     const key_binding KEY_BINDINGS[] = {
-        { eka2l1::epoc::std_key_up_arrow, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_UP },
-        { eka2l1::epoc::std_key_down_arrow, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_DOWN },
-        { eka2l1::epoc::std_key_left_arrow, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_LEFT },
-        { eka2l1::epoc::std_key_right_arrow, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_RIGHT },
-        { eka2l1::epoc::std_key_device_3, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_A },
-        { '5', RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_B },
-        { '7', RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_Y },
-        { '0', RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_X },
-        { eka2l1::epoc::std_key_device_0, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_L },
-        { eka2l1::epoc::std_key_device_1, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_R },
-        { eka2l1::epoc::std_key_nkp_asterisk, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_L2 },
-        { eka2l1::epoc::std_key_hash, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_R2 },
-        { eka2l1::epoc::std_key_application_0, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_L3 },
-        { eka2l1::epoc::std_key_no, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_R3 },
-        { eka2l1::epoc::std_key_yes, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_START },
-        { eka2l1::epoc::std_key_backspace, RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_SELECT },
         { '0', RETRO_DEVICE_KEYBOARD, RETROK_0 },
         { '1', RETRO_DEVICE_KEYBOARD, RETROK_1 },
         { '2', RETRO_DEVICE_KEYBOARD, RETROK_2 },
@@ -234,6 +316,7 @@ namespace {
     int touch_y = 0;
 
     void forget_touch_map();
+    void set_input_descriptors();
 
     void release_input() {
         std::memset(key_down, 0, sizeof(key_down));
@@ -510,6 +593,8 @@ namespace {
         if (!touch_map.loaded || (env_cb && env_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)) {
             const touch_mode was = touch_map.mode;
             read_touch_options();
+            read_pad_key_options(env_cb);
+            set_input_descriptors();
             if (!touch_map.loaded)
                 load_touch_map();
             if ((touch_map.mode == touch_mode::bind) && (was != touch_mode::bind)) {
@@ -545,9 +630,14 @@ namespace {
         const std::uint32_t touching = (touch_map.mode == touch_mode::on) ? play_touch_map() : 0;
 
         bool now_down[SCAN_CODES] = {};
-        for (const key_binding &binding : KEY_BINDINGS) {
-            if ((binding.device == RETRO_DEVICE_JOYPAD) && (touching & (1u << binding.id)))
+        for (unsigned id = 0; id < PAD_KEY_BUTTONS; id++) {
+            const std::uint32_t code = PHONE_KEYS[pad_key[id]].scan_code;
+            if (!code || (touching & (1u << id)))
                 continue;
+            if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, id))
+                now_down[code] = true;
+        }
+        for (const key_binding &binding : KEY_BINDINGS) {
             if (input_state_cb(0, binding.device, 0, binding.id))
                 now_down[binding.scan_code] = true;
         }
@@ -576,30 +666,19 @@ namespace {
         touch_down = pressed;
     }
 
+    // Named after the keys the buttons press
     void set_input_descriptors() {
-        static const retro_input_descriptor descriptors[] = {
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Up" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "OK (Middle Key)" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "5" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "7" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "0" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Left Soft Key" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Right Soft Key" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "*" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "#" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "Menu Key" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3, "End Key (Red)" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Call Key (Green)" },
-            { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Clear Key (C)" },
-            { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Touch Stick X (Touch Mapping)" },
-            { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Touch Stick Y (Touch Mapping)" },
-            { 0, 0, 0, 0, nullptr }
-        };
+        static retro_input_descriptor descriptors[PAD_KEY_BUTTONS + 3];
+        unsigned n = 0;
+        for (unsigned id = 0; id < PAD_KEY_BUTTONS; id++) {
+            if (PHONE_KEYS[pad_key[id]].scan_code)
+                descriptors[n++] = { 0, RETRO_DEVICE_JOYPAD, 0, id, PHONE_KEYS[pad_key[id]].name };
+        }
+        descriptors[n++] = { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Touch Stick X (Touch Mapping)" };
+        descriptors[n++] = { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Touch Stick Y (Touch Mapping)" };
+        descriptors[n] = { 0, 0, 0, 0, nullptr };
         if (env_cb)
-            env_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, const_cast<retro_input_descriptor *>(descriptors));
+            env_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
     }
 
     std::string data_root() {
@@ -831,6 +910,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game) {
     frame_width = DEFAULT_WIDTH;
     frame_height = DEFAULT_HEIGHT;
     release_input();
+    read_pad_key_options(env_cb);
     set_input_descriptors();
     return true;
 }
