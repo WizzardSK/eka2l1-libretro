@@ -288,7 +288,7 @@ namespace eka2l1::libretro {
                 continue;
             }
 
-            LOG_INFO(FRONTEND_CMDLINE, (result == device_installation_none) ? "Device installed" : "Device was installed already");
+            LOG_INFO(FRONTEND_CMDLINE, "{}", (result == device_installation_none) ? "Device installed" : "Device was installed already");
             installed.insert(dump.key);
             listed_new = true;
         }
