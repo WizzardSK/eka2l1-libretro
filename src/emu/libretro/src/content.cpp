@@ -12,6 +12,7 @@
 #include <common/log.h>
 #include <common/path.h>
 #include <common/pystr.h>
+#include <loader/sis.h>
 #include <package/manager.h>
 #include <services/applist/applist.h>
 #include <system/devices.h>
@@ -171,43 +172,88 @@ namespace eka2l1::libretro {
         }
     }
 
-    bool emulator::install_device_if_needed(const std::string &firmware_dir) {
-        if (device_count() > 0) {
+    namespace {
+        // One firmware dump: a .vpl beside its parts, or a ROM image with its
+        // RPKG (or without one, when the image holds everything)
+        struct firmware_dump {
+            std::string vpl_path, rom_path, rpkg_path;
+            // What it is remembered by once installed: the file name and size
+            // of its .vpl or ROM
+            std::string key;
+        };
+
+        bool find_dump(const fs::path &dir, firmware_dump &dump) {
+            std::error_code ec;
+            for (const auto &entry : fs::directory_iterator(dir, ec)) {
+                if (!entry.is_regular_file(ec)) {
+                    continue;
+                }
+
+                const std::string path = entry.path().string();
+                const std::string ext = lowercase_extension(path);
+
+                if ((ext == ".vpl") && dump.vpl_path.empty()) {
+                    dump.vpl_path = path;
+                } else if (((ext == ".rom") || (ext == ".fpsx")) && dump.rom_path.empty()) {
+                    dump.rom_path = path;
+                } else if ((ext == ".rpkg") && dump.rpkg_path.empty()) {
+                    dump.rpkg_path = path;
+                }
+            }
+
+            const std::string &main = dump.vpl_path.empty() ? dump.rom_path : dump.vpl_path;
+            if (main.empty()) {
+                return false;
+            }
+            dump.key = fs::path(main).filename().string() + " " + std::to_string(fs::file_size(main, ec));
             return true;
         }
+    }
 
+    bool emulator::install_device_if_needed(const std::string &firmware_dir) {
         std::error_code ec;
         if (!fs::is_directory(firmware_dir, ec)) {
-            LOG_INFO(FRONTEND_CMDLINE, "No firmware directory at {} - a device has to be installed before anything can run", firmware_dir);
-            return false;
+            if (device_count() == 0) {
+                LOG_INFO(FRONTEND_CMDLINE, "No firmware directory at {} - a device has to be installed before anything can run", firmware_dir);
+            }
+            return device_count() > 0;
         }
 
-        // What a dump looks like varies: a .vpl beside its parts, or a ROM
-        // image, sometimes needing an RPKG next to it. Take the first of each
-        // that turns up rather than asking the user to choose, since there is
-        // nothing to ask with.
-        std::string vpl_path, rom_path, rpkg_path;
-
-        for (const auto &entry : fs::directory_iterator(firmware_dir, ec)) {
-            if (!entry.is_regular_file(ec)) {
-                continue;
+        // Every dump there is installed once, as a device of its own: one in
+        // the firmware folder itself, and one in each folder inside it (the
+        // N-Gage's and a Symbian^3 phone's side by side). The dumps already
+        // installed are listed in installed.txt there, as telling a dump's
+        // device apart takes unpacking it.
+        std::vector<firmware_dump> dumps;
+        {
+            firmware_dump dump;
+            if (find_dump(firmware_dir, dump)) {
+                dumps.push_back(dump);
             }
-
-            const std::string path = entry.path().string();
-            const std::string ext = lowercase_extension(path);
-
-            if ((ext == ".vpl") && vpl_path.empty()) {
-                vpl_path = path;
-            } else if (((ext == ".rom") || (ext == ".fpsx")) && rom_path.empty()) {
-                rom_path = path;
-            } else if ((ext == ".rpkg") && rpkg_path.empty()) {
-                rpkg_path = path;
+            for (const auto &entry : fs::directory_iterator(firmware_dir, ec)) {
+                firmware_dump sub;
+                if (entry.is_directory(ec) && find_dump(entry.path(), sub)) {
+                    dumps.push_back(sub);
+                }
             }
         }
 
-        if (vpl_path.empty() && rom_path.empty()) {
-            LOG_INFO(FRONTEND_CMDLINE, "Nothing to install in {} - expected a firmware .vpl, or a .rom (with its .rpkg beside it)", firmware_dir);
-            return false;
+        if (dumps.empty()) {
+            if (device_count() == 0) {
+                LOG_INFO(FRONTEND_CMDLINE, "Nothing to install in {} - expected a firmware .vpl, or a .rom (with its .rpkg beside it)", firmware_dir);
+            }
+            return device_count() > 0;
+        }
+
+        const std::string list_path = eka2l1::add_path(firmware_dir, "installed.txt");
+        std::set<std::string> installed;
+        {
+            std::ifstream list(list_path);
+            for (std::string line; std::getline(list, line);) {
+                if (!line.empty()) {
+                    installed.insert(line);
+                }
+            }
         }
 
         device_manager *dvcmngr = symsys->get_device_manager();
@@ -217,28 +263,59 @@ namespace eka2l1::libretro {
 
         eka2l1::common::create_directories(roms);
 
-        device_installation_error result = device_installation_general_failure;
+        const std::size_t had = device_count();
+        bool listed_new = false;
 
-        if (!vpl_path.empty()) {
-            LOG_INFO(FRONTEND_CMDLINE, "Installing device from {}", vpl_path);
-            // Drives shared between devices, as the Qt frontend's default
-            result = eka2l1::install_firmware(dvcmngr, eka2l1::host_path{ vpl_path }, conf.storage, roms, false,
-                [](const std::vector<std::string> &variants) -> int { return 0; }, nullptr, nullptr);
-        } else {
-            LOG_INFO(FRONTEND_CMDLINE, "Installing device from {}", rom_path);
-            result = eka2l1::loader::install_rom_with_optional_rpkg(dvcmngr, eka2l1::host_path{ rom_path }, eka2l1::host_path{ rpkg_path }, roms, root_z, false, nullptr, nullptr);
+        for (const firmware_dump &dump : dumps) {
+            if (installed.count(dump.key)) {
+                continue;
+            }
+
+            device_installation_error result = device_installation_general_failure;
+
+            if (!dump.vpl_path.empty()) {
+                LOG_INFO(FRONTEND_CMDLINE, "Installing device from {}", dump.vpl_path);
+                // Drives shared between devices, as the Qt frontend's default
+                result = eka2l1::install_firmware(dvcmngr, eka2l1::host_path{ dump.vpl_path }, conf.storage, roms, false,
+                    [](const std::vector<std::string> &variants) -> int { return 0; }, nullptr, nullptr);
+            } else {
+                LOG_INFO(FRONTEND_CMDLINE, "Installing device from {}", dump.rom_path);
+                result = eka2l1::loader::install_rom_with_optional_rpkg(dvcmngr, eka2l1::host_path{ dump.rom_path }, eka2l1::host_path{ dump.rpkg_path }, roms, root_z, false, nullptr, nullptr);
+            }
+
+            if ((result != device_installation_none) && (result != device_installation_already_exist)) {
+                LOG_ERROR(FRONTEND_CMDLINE, "Device installation failed (error {})", static_cast<int>(result));
+                continue;
+            }
+
+            LOG_INFO(FRONTEND_CMDLINE, (result == device_installation_none) ? "Device installed" : "Device was installed already");
+            installed.insert(dump.key);
+            listed_new = true;
         }
 
-        if (result != device_installation_none) {
-            LOG_ERROR(FRONTEND_CMDLINE, "Device installation failed (error {})", static_cast<int>(result));
-            return false;
+        if (listed_new) {
+            std::ofstream list(list_path, std::ios::trunc);
+            for (const std::string &key : installed) {
+                list << key << '\n';
+            }
+        }
+
+        if (device_count() == had) {
+            return had > 0;
         }
 
         dvcmngr->save_devices();
-        symsys->startup();
-        symsys->set_device(0);
 
-        LOG_INFO(FRONTEND_CMDLINE, "Device installed");
+        if (had == 0) {
+            symsys->startup();
+            symsys->set_device(0);
+        } else if (choose_device) {
+            // The device option lists the new one too, and names it if it was
+            // chosen before it was installed
+            conf.device = static_cast<int>(choose_device(dvcmngr->get_devices()));
+            symsys->set_device(static_cast<std::uint8_t>(conf.device));
+        }
+
         return true;
     }
 
@@ -545,7 +622,46 @@ namespace eka2l1::libretro {
             return static_cast<bool>(file.read(reinterpret_cast<char *>(uids), sizeof(uids)));
         }
 
-        enum class content_platform { unknown, eka1, s60v3 };
+        enum class content_platform { unknown, eka1, s60v3, s60v5, symbian3 };
+
+        // The S60 platforms a SISX package names among its prerequisites
+        // decide between an S60v3 phone and a later one: a game made only for
+        // the 5th edition or Symbian^3 does not install on 3rd edition
+        content_platform sisx_platform(const std::string &path) {
+            if (is_uri(path))
+                return content_platform::s60v3;
+            bool v3 = false, v5 = false, sym3 = false;
+            try {
+                const loader::sis_contents contents = loader::parse_sis(eka2l1::host_path{ path }, false);
+                for (const auto &field : contents.controller.prerequisites.dependencies.fields) {
+                    if (!field || (field->type != loader::sis_field_type::SISDependency))
+                        continue;
+                    const auto *dep = static_cast<const loader::sis_dependency *>(field.get());
+                    switch (dep->uid.uid) {
+                    case 0x101F7961: // S60 3rd Edition
+                    case 0x102032BE: // Feature Pack 1
+                    case 0x102752AE: // Feature Pack 2
+                        v3 = true;
+                        break;
+                    case 0x1028315F: // S60 5th Edition (Symbian^1)
+                        v5 = true;
+                        break;
+                    case 0x20022E6D: // Symbian^3
+                    case 0x20029A73: // Symbian Anna
+                    case 0x2003A678: // Nokia Belle
+                        sym3 = true;
+                        break;
+                    default:
+                        break;
+                    }
+                }
+            } catch (...) {
+                return content_platform::s60v3;
+            }
+            if (v3 || (!v5 && !sym3))
+                return content_platform::s60v3;
+            return v5 ? content_platform::s60v5 : content_platform::symbian3;
+        }
 
         content_platform platform_of(const std::string &path) {
             if (is_ngage2_game(path))
@@ -557,7 +673,7 @@ namespace eka2l1::libretro {
                 // SISX (Symbian 9) begins with 10201a7a; a SIS v1's third UID
                 // is 10000419
                 if (uids[0] == 0x10201A7A)
-                    return content_platform::s60v3;
+                    return sisx_platform(path);
                 if (uids[2] == 0x10000419)
                     return content_platform::eka1;
                 return content_platform::unknown;
@@ -575,6 +691,27 @@ namespace eka2l1::libretro {
                 if (dvc.model.find("N-Gage") != std::string::npos)
                     score += 1;
                 return score;
+            }
+            if (want == content_platform::symbian3) {
+                switch (dvc.ver) {
+                case epocver::epoc10:
+                    return 3;
+                case epocver::epoc95:
+                    return 2;
+                default:
+                    return 0;
+                }
+            }
+            if (want == content_platform::s60v5) {
+                switch (dvc.ver) {
+                case epocver::epoc94:
+                    return 3;
+                case epocver::epoc95:
+                case epocver::epoc10:
+                    return 2;
+                default:
+                    return 0;
+                }
             }
             switch (dvc.ver) {
             case epocver::epoc93fp1:
@@ -611,8 +748,11 @@ namespace eka2l1::libretro {
             }
         }
         if (best_score == 0) {
-            LOG_WARN(FRONTEND_CMDLINE, "Device Automatic: no installed device runs {} content, keeping the current one",
-                (want == content_platform::eka1) ? "N-Gage 1.0 / Symbian 6-8" : "S60v3 / Symbian 9");
+            const char *what = (want == content_platform::eka1) ? "N-Gage 1.0 / Symbian 6-8"
+                : (want == content_platform::s60v5)             ? "S60v5"
+                : (want == content_platform::symbian3)          ? "Symbian^3"
+                                                                : "S60v3 / Symbian 9";
+            LOG_WARN(FRONTEND_CMDLINE, "Device Automatic: no installed device runs {} content, keeping the current one", what);
             return;
         }
         if (current && (device_score(*current, want) == best_score))
