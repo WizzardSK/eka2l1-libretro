@@ -50,6 +50,13 @@ namespace eka2l1::epoc {
     public:
         ~window_surface();
 
+        // The driver is gone (a frontend that drops it before the system):
+        // nothing to free on it any more
+        void forget_driver() {
+            driver_ = nullptr;
+            handle_ = 0;
+        }
+
         bool publish_pixels(const std::uint8_t *rgba, std::size_t length, const eka2l1::vec2 &size);
         std::optional<surface_pixels> take_pixels();
         bool publish_bitmap(drivers::graphics_driver *driver, drivers::handle source, const eka2l1::vec2 &size);

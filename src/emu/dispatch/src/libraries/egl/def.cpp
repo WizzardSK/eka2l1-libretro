@@ -130,6 +130,11 @@ namespace eka2l1::dispatch {
         // system, its GL objects going with the frontend's context): nothing
         // left to free on it
         if (!driver_) {
+            for (auto &surface: dsurfaces_) {
+                if (surface && surface->presented_) {
+                    surface->presented_->forget_driver();
+                }
+            }
             active_context_.clear();
             contexts_.clear();
             dsurfaces_.clear();

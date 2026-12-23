@@ -381,6 +381,13 @@ namespace eka2l1::dispatch {
     void dispatcher::shutdown(drivers::graphics_driver *driver) {
         post_transferer_.destroy(driver);
 
+        if (!driver) {
+            for (const auto &video : video_player_container_) {
+                if (video)
+                    video->forget_driver();
+            }
+        }
+
         video_player_container_.clear();
         cameras_.clear();
         dsp_manager_.shutdown();

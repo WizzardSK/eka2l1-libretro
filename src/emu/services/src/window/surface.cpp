@@ -44,7 +44,7 @@ namespace eka2l1::epoc {
     }
 
     window_surface::~window_surface() {
-        if (handle_) {
+        if (handle_ && driver_) {
             drivers::graphics_command_builder builder;
             if (bitmap_) {
                 builder.destroy_bitmap(handle_);

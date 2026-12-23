@@ -81,6 +81,12 @@ namespace eka2l1::dispatch {
         void detach_target(epoc_video_posting_target &target);
 
     public:
+        // As epoc::window_surface::forget_driver
+        void forget_driver() {
+            if (surface_)
+                surface_->forget_driver();
+        }
+
         explicit epoc_video_player(kernel_system *kern, drivers::graphics_driver *grdrv, drivers::audio_driver *auddrv, bool legacy_display = true);
         ~epoc_video_player();
 
