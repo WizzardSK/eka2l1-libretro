@@ -48,6 +48,9 @@ jobs:
         run: |
           mkdir -p dist
           cp build/bin/eka2l1_libretro.so dist/
+          # The unstripped core too, for function names in a crash's backtrace
+          mkdir -p symbols
+          cp build/bin/eka2l1_libretro.so symbols/
           strip --strip-unneeded dist/eka2l1_libretro.so
           readelf -d dist/eka2l1_libretro.so | grep NEEDED
           ls -la dist
@@ -56,6 +59,11 @@ jobs:
         with:
           name: eka2l1_libretro-linux-${{ matrix.arch }}
           path: dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eka2l1_libretro-linux-${{ matrix.arch }}-symbols
+          path: symbols/
 
   windows:
     name: Windows x86_64
