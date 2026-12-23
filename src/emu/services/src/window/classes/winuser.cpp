@@ -1344,11 +1344,12 @@ namespace eka2l1::epoc {
     }
 
     redraw_msg_canvas::~redraw_msg_canvas() {
-        if (surface_ui_) {
+        drivers::graphics_driver *driver = client->get_ws().get_graphics_driver();
+        if (surface_ui_ && driver) {
             drivers::graphics_command_builder builder;
             builder.destroy_bitmap(surface_ui_);
             auto commands = builder.retrieve_command_list();
-            client->get_ws().get_graphics_driver()->submit_command_list(commands);
+            driver->submit_command_list(commands);
         }
     }
 

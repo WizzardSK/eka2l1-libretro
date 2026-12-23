@@ -157,9 +157,8 @@ namespace eka2l1::libretro {
         // The window server goes with the system
         winserv_.store(nullptr);
 
-        if (symsys) {
-            symsys->set_graphics_driver(nullptr);
-        }
+        // The system keeps the driver until it is gone (below): its teardown
+        // frees what it holds on it, and code there takes the driver as set
 
         // The system first: its windows, surfaces and bitmaps free what they
         // hold on the driver as they go, which the driver (aborted above)
