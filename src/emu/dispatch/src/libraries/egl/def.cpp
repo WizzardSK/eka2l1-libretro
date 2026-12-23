@@ -126,6 +126,16 @@ namespace eka2l1::dispatch {
     }
 
     void egl_controller::shutdown() {
+        // The driver is gone already (the libretro core drops it before the
+        // system, its GL objects going with the frontend's context): nothing
+        // left to free on it
+        if (!driver_) {
+            active_context_.clear();
+            contexts_.clear();
+            dsurfaces_.clear();
+            return;
+        }
+
         drivers::graphics_command_builder cmd_builder;
         bool freed_once = false;
 
