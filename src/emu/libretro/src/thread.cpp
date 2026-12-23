@@ -161,12 +161,16 @@ namespace eka2l1::libretro {
             symsys->set_graphics_driver(nullptr);
         }
 
+        // The system first: its windows, surfaces and bitmaps free what they
+        // hold on the driver as they go, which the driver (aborted above)
+        // drops unrun. Freed before it, they did so on a destroyed driver
+        // (RetroArch crashed on closing a Symbian^3 game).
+        symsys.reset();
+        app_settings.reset();
+
         // Its GL objects go with the frontend's context still current
         graphics_driver_.reset();
         window_.reset();
-
-        symsys.reset();
-        app_settings.reset();
 
         // After the system, whose streams are the driver's
         {
